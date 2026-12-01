@@ -32,6 +32,11 @@ function createEmptyState() {
     recurringRules: [],
     recurringOverrides: [],
     budgets: [],
+    budgetPreferences: [],
+    simplefinConnections: [],
+    bankSyncItems: [],
+    plaidConnections: [],
+    plaidImportItems: [],
     reconciliations: [],
     loanPayments: [],
     loanDraws: [],
@@ -48,6 +53,11 @@ function createEmptyState() {
       recurringRules: 1,
       recurringOverrides: 1,
       budgets: 1,
+      budgetPreferences: 1,
+      simplefinConnections: 1,
+      bankSyncItems: 1,
+      plaidConnections: 1,
+      plaidImportItems: 1,
       reconciliations: 1,
       loanPayments: 1,
       loanDraws: 1,
@@ -61,7 +71,7 @@ function loadState(dbPath) {
   }
   try {
     const raw = fs.readFileSync(dbPath, 'utf8');
-    if (!raw.trim()) return createEmptyState();
+    if (!raw.trim()) throw new Error('The data store is empty.');
     const parsed = JSON.parse(raw);
     const base = createEmptyState();
     return {
@@ -76,6 +86,11 @@ function loadState(dbPath) {
       recurringRules: Array.isArray(parsed.recurringRules) ? parsed.recurringRules : [],
       recurringOverrides: Array.isArray(parsed.recurringOverrides) ? parsed.recurringOverrides : [],
       budgets: Array.isArray(parsed.budgets) ? parsed.budgets : [],
+      budgetPreferences: Array.isArray(parsed.budgetPreferences) ? parsed.budgetPreferences : [],
+      simplefinConnections: Array.isArray(parsed.simplefinConnections) ? parsed.simplefinConnections : [],
+      bankSyncItems: Array.isArray(parsed.bankSyncItems) ? parsed.bankSyncItems : [],
+      plaidConnections: Array.isArray(parsed.plaidConnections) ? parsed.plaidConnections : [],
+      plaidImportItems: Array.isArray(parsed.plaidImportItems) ? parsed.plaidImportItems : [],
       reconciliations: Array.isArray(parsed.reconciliations) ? parsed.reconciliations : [],
       loanPayments: Array.isArray(parsed.loanPayments) ? parsed.loanPayments : [],
       loanDraws: Array.isArray(parsed.loanDraws) ? parsed.loanDraws : [],
@@ -88,8 +103,7 @@ function loadState(dbPath) {
       },
     };
   } catch (error) {
-    console.warn('Failed to read data store, starting with a clean state.', error);
-    return createEmptyState();
+    throw new Error(`Unable to read data store at ${dbPath}; it was left unchanged. ${error.message}`);
   }
 }
 
@@ -357,6 +371,11 @@ export function purgeHousehold(db, id) {
   db.state.recurringRules = requireCollection(db, 'recurringRules').filter((item) => item.householdId !== numericId);
   db.state.recurringOverrides = requireCollection(db, 'recurringOverrides').filter((item) => item.householdId !== numericId);
   db.state.budgets = requireCollection(db, 'budgets').filter((item) => item.householdId !== numericId);
+  db.state.budgetPreferences = requireCollection(db, 'budgetPreferences').filter((item) => item.householdId !== numericId);
+  db.state.simplefinConnections = requireCollection(db, 'simplefinConnections').filter((item) => item.householdId !== numericId);
+  db.state.plaidConnections = requireCollection(db, 'plaidConnections').filter((item) => item.householdId !== numericId);
+  db.state.plaidImportItems = requireCollection(db, 'plaidImportItems').filter((item) => item.householdId !== numericId);
+  db.state.bankSyncItems = requireCollection(db, 'bankSyncItems').filter((item) => item.householdId !== numericId);
   db.state.reconciliations = requireCollection(db, 'reconciliations').filter((item) => item.householdId !== numericId);
   db.state.loanPayments = requireCollection(db, 'loanPayments').filter((item) => item.householdId !== numericId);
   db.state.loanDraws = requireCollection(db, 'loanDraws').filter((item) => item.householdId !== numericId);
@@ -552,6 +571,7 @@ export function getAccountUsage(db, id, householdId = null) {
     reconciliations: byHousehold('reconciliations').filter((item) => item.accountId === numericId).length,
     loanPayments: byHousehold('loanPayments').filter((item) => item.accountId === numericId).length,
     loanDraws: byHousehold('loanDraws').filter((item) => item.accountId === numericId).length,
+    creditPaymentAccounts: byHousehold('accounts').filter((item) => item.trackingType === 'credit' && item.creditDetails?.paymentAccountId === numericId).length,
   };
 }
 
@@ -735,6 +755,116 @@ export function updateBudget(db, id, budget) {
 export function deleteBudget(db, id) {
   db.state.budgets = requireCollection(db, 'budgets').filter((item) => item.id !== Number(id));
   persist(db);
+}
+
+export function getBudgetPreferences(db, householdId) {
+  const record = requireCollection(db, 'budgetPreferences').find((item) => item.householdId === Number(householdId));
+  return record ? clone(record) : { householdId: Number(householdId), mode: 'tracking', groups: [] };
+}
+
+export function saveBudgetPreferences(db, householdId, preferences) {
+  const collection = requireCollection(db, 'budgetPreferences');
+  const existing = collection.find((item) => item.householdId === Number(householdId));
+  const record = { ...(existing || {}), householdId: Number(householdId), ...clone(preferences), updatedAt: nowIso() };
+  if (existing) Object.assign(existing, record);
+  else { record.id = nextId(db, 'budgetPreferences'); collection.push(record); }
+  persist(db);
+  return clone(record);
+}
+
+// Budget structure edits are committed as one file replacement. Financial
+// records are retained; only category/group labels change on rename.
+export function editBudgetStructure(db, householdId, edit) {
+  const state = clone(db.state);
+  const owner = Number(householdId);
+  const key = (value) => String(value || '').trim().toLowerCase();
+  const belongs = (record) => record.householdId === owner;
+  const prefs = state.budgetPreferences.find((record) => belongs(record));
+  const original = key(edit.name);
+  const target = key(edit.newName);
+  if (edit.kind === 'category') {
+    const matches = (record) => belongs(record) && record.direction === edit.direction && key(record.category) === original;
+    const used = state.transactions.some(matches) || state.recurringRules.some(matches);
+    if (edit.action === 'delete' && (used || state.recurringOverrides.some((item) => belongs(item) && key(item.category) === original))) throw new Error('This category has transaction or recurring activity. Hide it instead to preserve that history.');
+    if (edit.action === 'rename') {
+      if (original !== target && (state.budgets.some((item) => belongs(item) && item.direction === edit.direction && key(item.category) === target) || state.transactions.some((item) => belongs(item) && item.direction === edit.direction && key(item.category) === target) || state.recurringRules.some((item) => belongs(item) && item.direction === edit.direction && key(item.category) === target))) throw new Error('A category with that name already exists.');
+      const ruleIds = new Set(state.recurringRules.filter((item) => belongs(item) && item.direction === edit.direction).map((item) => item.id));
+      for (const collection of [state.budgets, state.transactions, state.recurringRules]) collection.filter(matches).forEach((item) => { item.category = edit.newName; });
+      state.recurringOverrides.filter((item) => belongs(item) && ruleIds.has(item.ruleId) && key(item.category) === original).forEach((item) => { item.category = edit.newName; });
+      state.bankSyncItems.filter((item) => belongs(item) && item.direction === edit.direction && key(item.category) === original).forEach((item) => { item.category = edit.newName; });
+    } else if (edit.action === 'delete') {
+      state.budgets = state.budgets.filter((item) => !matches(item));
+    }
+    if (prefs) {
+      const oldKey = `${edit.direction}|${original}`;
+      const newKey = `${edit.direction}|${target}`;
+      for (const field of ['categoryOrder', 'hiddenCategories']) if (Array.isArray(prefs[field])) prefs[field] = edit.action === 'delete' ? prefs[field].filter((item) => item !== oldKey) : prefs[field].map((item) => item === oldKey ? newKey : item);
+    }
+  } else {
+    const destination = edit.action === 'delete' ? 'Other' : edit.newName;
+    if (key(destination) === 'income') throw new Error('Income is reserved for income categories.');
+    if (edit.action === 'rename' && original !== target && (state.budgets.some((item) => belongs(item) && key(item.group) === target) || prefs?.groups?.some((item) => key(item) === target))) throw new Error('A group with that name already exists.');
+    const names = new Set((edit.categories || []).map(key));
+    const matching = state.budgets.filter((item) => belongs(item) && item.direction === 'expense' && ((key(item.group) === original && (original !== 'other' || item.explicitGroup)) || names.has(key(item.category))));
+    matching.forEach((item) => { item.group = destination; item.explicitGroup = true; });
+    for (const name of edit.categories || []) {
+      if (!matching.some((item) => key(item.category) === key(name))) {
+        const id = state.counters.budgets || 1; state.counters.budgets = id + 1;
+        state.budgets.push({ id, householdId: owner, scope: 'default', month: null, category: name, direction: 'expense', mode: 'limit', amount: 0, notes: '', group: destination, explicitGroup: true, carryover: false, createdAt: nowIso(), updatedAt: nowIso() });
+      }
+    }
+    if (prefs) {
+      prefs.groups = [...new Set((prefs.groups || []).map((item) => key(item) === original ? destination : item))];
+      prefs.hiddenGroups = (prefs.hiddenGroups || []).filter((item) => key(item) !== original);
+    }
+  }
+  const tempPath = `${db.path}.${process.pid}.${Date.now()}.tmp`;
+  try { fs.writeFileSync(tempPath, JSON.stringify(state, null, 2), { flag: 'wx' }); fs.renameSync(tempPath, db.path); }
+  catch (error) { try { fs.unlinkSync(tempPath); } catch { /* no temporary file remains */ } throw error; }
+  db.state = state;
+}
+
+export function listSimplefinConnections(db, householdId) {
+  return requireCollection(db, 'simplefinConnections').filter((item) => item.householdId === Number(householdId)).map(clone);
+}
+
+export function saveSimplefinConnection(db, connection) {
+  const collection = requireCollection(db, 'simplefinConnections');
+  const record = { id: nextId(db, 'simplefinConnections'), ...clone(connection), createdAt: nowIso(), updatedAt: nowIso() };
+  collection.push(record); persist(db); return clone(record);
+}
+
+export function updateSimplefinConnection(db, id, patch) {
+  const record = requireCollection(db, 'simplefinConnections').find((item) => item.id === Number(id));
+  if (!record) return null;
+  Object.assign(record, clone(patch), { updatedAt: nowIso() }); persist(db); return clone(record);
+}
+
+export function deleteSimplefinConnection(db, id) {
+  db.state.simplefinConnections = requireCollection(db, 'simplefinConnections').filter((item) => item.id !== Number(id));
+  persist(db);
+}
+
+export function listBankSyncItems(db, householdId) {
+  return requireCollection(db, 'bankSyncItems').filter((item) => item.householdId === Number(householdId)).map(clone);
+}
+
+export function upsertBankSyncItem(db, item) {
+  const collection = requireCollection(db, 'bankSyncItems');
+  const existing = collection.find((record) => record.householdId === Number(item.householdId)
+    && record.connectionId === Number(item.connectionId) && record.externalId === String(item.externalId));
+  if (existing) { Object.assign(existing, clone(item), { id: existing.id, updatedAt: nowIso() }); persist(db); return clone(existing); }
+  const record = { id: nextId(db, 'bankSyncItems'), ...clone(item), createdAt: nowIso(), updatedAt: nowIso() };
+  collection.push(record); persist(db); return clone(record);
+}
+
+export function resolveBankSyncItem(db, id, householdId) {
+  const item = requireCollection(db, 'bankSyncItems').find((record) => record.id === Number(id) && record.householdId === Number(householdId));
+  return item ? clone(item) : null;
+}
+
+export function deleteBankSyncItem(db, id) {
+  db.state.bankSyncItems = requireCollection(db, 'bankSyncItems').filter((item) => item.id !== Number(id)); persist(db);
 }
 
 export function listReconciliations(db, householdId = null) {

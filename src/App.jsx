@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts';
 import { budgetApi } from './api';
+import { matchesLedgerScope } from './ledgerScope';
 import {
   addDays,
   buildBudgetInsights,
@@ -35,6 +36,12 @@ import {
 } from './debtPayoffUtils';
 import LegacyLoanManager from './LegacyLoanManager';
 import MobileTransactionLedger from './components/MobileTransactionLedger';
+import PlaidBankPanel from './components/PlaidBankPanel';
+import ActualBudgetTable from './components/budget/ActualBudgetTable';
+import { toActualCategoryGroups } from './components/budget/cashMapBudgetAdapter';
+import { deriveCategoryOptions } from './components/budget/categoryOptions';
+import { reorderGroups } from './components/budget/groupOrder';
+import { createMonthBudgetPayload } from './components/budget/monthActions';
 import packageInfo from '../package.json';
 
 const VIEW_OPTIONS = [
@@ -168,6 +175,11 @@ function getDefaultAccountDraft(lookups = DEFAULT_LOOKUPS) {
     isActive: true,
     warningBalance: String(lookups.cashWarningThreshold ?? 150),
     minimumBalance: '0.00',
+    statementDay: '15',
+    dueDay: '10',
+    paymentAccountId: '',
+    minimumEstimate: '0.00',
+    weekendAdjustment: 'none',
   };
 }
 
@@ -467,25 +479,6 @@ function getDefaultReconciliationDraft(accounts = [], reconciliations = []) {
   };
 }
 
-function deriveCategoryOptions({ lookups, transactions, recurringRules, budgets }) {
-  const categories = new Map();
-  const addCategory = (value) => {
-    const category = String(value || '').trim();
-    if (!category) return;
-    const key = category.toLowerCase();
-    if (!categories.has(key)) {
-      categories.set(key, category);
-    }
-  };
-
-  (lookups.categorySuggestions || []).forEach(addCategory);
-  transactions.forEach((transaction) => addCategory(transaction.category));
-  recurringRules.forEach((rule) => addCategory(rule.category));
-  budgets.forEach((budget) => addCategory(budget.category));
-
-  return [...categories.values()].sort((left, right) => left.localeCompare(right));
-}
-
 function buildBudgetPlannerRows({ summaries }) {
   return summaries.map((summary) => ({
     rowId: `budget-${summary.direction}-${summary.category.trim().toLowerCase()}`,
@@ -496,7 +489,24 @@ function buildBudgetPlannerRows({ summaries }) {
     amount: summary.hasBudget ? formatCurrency(summary.amount) : '',
     mode: summary.mode,
     notes: summary.notes || '',
+    explicitGroup: Boolean(summary.explicitGroup),
+    group: summary.group && (summary.group !== 'Other' || summary.explicitGroup)
+      ? summary.group
+      : summary.direction === 'income'
+        ? 'Income'
+        : /\b(saving|emergency fund|reserve)\b/i.test(summary.category)
+          ? 'Savings'
+          : /\b(rent|mortgage|utility|water|power|electric|gas|internet|cell|phone|insurance|tax|loan|bill)\b/i.test(summary.category)
+            ? 'Bills'
+            : 'Usual Expenses',
+    carryover: Boolean(summary.carryover),
   }));
+}
+
+function shiftMonthKey(monthKey, delta) {
+  const [year, month] = monthKey.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1 + delta, 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 function getInitialFilters() {
@@ -571,22 +581,6 @@ function rangeTitle(filters) {
     return formatMonthLabel(filters.startDate);
   }
   return `${formatDateLabel(filters.startDate)} to ${formatDateLabel(filters.endDate)}`;
-}
-
-function describeBudgetStatus(summary) {
-  if (summary.status === 'over') return 'Projected to exceed this line.';
-  if (summary.status === 'short') return 'Projected income is below this target.';
-  if (summary.status === 'unbudgeted') return 'Activity exists, but no budget is set.';
-  if (summary.status === 'met') return 'Goal already met in this month.';
-  if (summary.mode === 'goal') return `${formatCurrency(summary.remaining)} still needed to reach the goal.`;
-  return `${formatCurrency(summary.remaining)} projected variance against the budget.`;
-}
-
-function budgetStatusClassName(summary) {
-  if (summary?.overBudget || summary?.incomeShort) return 'pill danger';
-  if (summary?.unbudgeted) return 'pill warning';
-  if (summary?.goalMet || summary?.status === 'on-track') return 'pill success';
-  return 'pill muted';
 }
 
 function getLedgerSelectionId(entry) {
@@ -1077,6 +1071,9 @@ export default function App() {
     recurringRules: [],
     recurringOverrides: [],
     budgets: [],
+    budgetPreferences: { mode: 'tracking', groups: [] },
+    bankConnections: [],
+    bankSyncItems: [],
     reconciliations: [],
     loanPayments: [],
     loanDraws: [],
@@ -1086,6 +1083,7 @@ export default function App() {
   const [filters, setFilters] = useState(getInitialFilters);
   const [activeView, setActiveView] = useState('overview');
   const [transactionsSection, setTransactionsSection] = useState('ledger');
+  const [ledgerScope, setLedgerScope] = useState('all');
   const [accountsSection, setAccountsSection] = useState('accounts');
   const [theme, setTheme] = useState(readThemePreference);
   const [accountDraft, setAccountDraft] = useState(getDefaultAccountDraft(DEFAULT_LOOKUPS));
@@ -1122,12 +1120,21 @@ export default function App() {
   const [debtPayoffMethod, setDebtPayoffMethod] = useState('avalanche');
   const [debtPayoffStorageReady, setDebtPayoffStorageReady] = useState(false);
   const debtPayoffStorageKeyRef = useRef('');
-  const [budgetMonth, setBudgetMonth] = useState(getMonthKey(getTodayKey()));
+  const [budgetMonth, setBudgetMonth] = useState(() => {
+    try { const remembered = localStorage.getItem('cashmap.budgetLastMonth'); return localStorage.getItem('cashmap.budgetStartMode') !== 'current' && /^\d{4}-\d{2}$/.test(remembered || '') ? remembered : getMonthKey(getTodayKey()); } catch { return getMonthKey(getTodayKey()); }
+  });
+  const [budgetStartMode, setBudgetStartMode] = useState(() => { try { return localStorage.getItem('cashmap.budgetStartMode') === 'current' ? 'current' : 'remember'; } catch { return 'remember'; } });
+  const [budgetVisibleMonths, setBudgetVisibleMonths] = useState(() => {
+    try { const value = Number(localStorage.getItem('cashmap.budgetVisibleMonths')); return Number.isInteger(value) && value >= 1 && value <= 6 ? value : 2; } catch { return 2; }
+  });
+  const [budgetSummariesCollapsed, setBudgetSummariesCollapsed] = useState(() => { try { return localStorage.getItem('cashmap.budgetSummariesCollapsed') === 'true'; } catch { return false; } });
   const [budgetPlannerRows, setBudgetPlannerRows] = useState([]);
-  const [budgetPlannerCategory, setBudgetPlannerCategory] = useState('');
-  const [budgetPlannerDirection, setBudgetPlannerDirection] = useState('expense');
-  const [budgetSaveScope, setBudgetSaveScope] = useState('default');
-  const [showBudgetWarnings, setShowBudgetWarnings] = useState(false);
+  const budgetSaveQueue = useRef(Promise.resolve());
+  const [budgetCollapsedGroups, setBudgetCollapsedGroups] = useState([]);
+  const [showHiddenBudgetItems, setShowHiddenBudgetItems] = useState(false);
+  const [simplefinToken, setSimplefinToken] = useState('');
+  const [simplefinName, setSimplefinName] = useState('');
+  const [budgetBankBusy, setBudgetBankBusy] = useState(false);
   const [showOverviewWarnings, setShowOverviewWarnings] = useState(false);
   const [reconciliationDraft, setReconciliationDraft] = useState(getDefaultReconciliationDraft());
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1135,6 +1142,25 @@ export default function App() {
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem('cashmap.theme', theme); } catch { /* preference storage is optional */ }
   }, [theme]);
+  useEffect(() => { try { localStorage.setItem('cashmap.budgetVisibleMonths', String(budgetVisibleMonths)); } catch { /* Device preferences are optional. */ } }, [budgetVisibleMonths]);
+  useEffect(() => { try { localStorage.setItem('cashmap.budgetLastMonth', budgetMonth); localStorage.setItem('cashmap.budgetStartMode', budgetStartMode); } catch { /* Device preferences are optional. */ } }, [budgetMonth, budgetStartMode]);
+  useEffect(() => { try { localStorage.setItem('cashmap.budgetSummariesCollapsed', String(budgetSummariesCollapsed)); } catch { /* Device preferences are optional. */ } }, [budgetSummariesCollapsed]);
+  useEffect(() => {
+    const popupSelector = '.budget-month-menu, .budget-category-menu, .budget-group-menu, .budget-cell-actions, .budget-activity';
+    const closePopups = (event) => {
+      const clickedPopup = event.target.closest(popupSelector);
+      document.querySelectorAll(`.budget-workspace-months :is(${popupSelector})[open]`).forEach((popup) => {
+        if (popup !== clickedPopup || (event.target.closest('button') && popup.matches('.budget-month-menu, .budget-cell-actions, .budget-group-menu, .budget-category-menu'))) popup.open = false;
+      });
+    };
+    const closeOnEscape = (event) => {
+      if (event.key !== 'Escape') return;
+      document.querySelectorAll(`.budget-workspace-months :is(${popupSelector})[open]`).forEach((popup) => { popup.open = false; });
+    };
+    document.addEventListener('click', closePopups);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => { document.removeEventListener('click', closePopups); document.removeEventListener('keydown', closeOnEscape); };
+  }, []);
   const [settingsTab, setSettingsTab] = useState('profile');
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsMessage, setSettingsMessage] = useState({ type: '', message: '' });
@@ -1163,6 +1189,7 @@ export default function App() {
     loadWorkspace();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useEffect(() => { if (new URLSearchParams(window.location.search).has('oauth_state_id')) setActiveView('budgets'); }, []);
 
   const lookups = data.lookups || DEFAULT_LOOKUPS;
   const isAdmin = session.user?.role === 'Admin';
@@ -1241,15 +1268,17 @@ export default function App() {
     [adminHouseholds, adminSelectedHouseholdId],
   );
   const activeAdminCount = settingsUsers.filter((user) => user.role === 'Admin' && !user.disabled).length;
-  const cashAccounts = useMemo(
+  const ledgerAccounts = useMemo(
     () => data.accounts.filter((account) => (account.trackingType || 'cash') !== 'loan'),
     [data.accounts],
   );
+  const cashAccounts = useMemo(() => ledgerAccounts.filter((account) => (account.trackingType || 'cash') === 'cash'), [ledgerAccounts]);
+  const activeLedgerAccounts = useMemo(() => ledgerAccounts.filter((account) => account.isActive), [ledgerAccounts]);
   const activeCashAccounts = useMemo(
     () => cashAccounts.filter((account) => account.isActive),
     [cashAccounts],
   );
-  const cashAccountIdsKey = cashAccounts.map((account) => account.id).join(',');
+  const cashAccountIdsKey = ledgerAccounts.map((account) => account.id).join(',');
   const activeAccountIdsKey = activeCashAccounts.map((account) => account.id).join(',');
   const defaultActiveAccountId = activeCashAccounts[0]?.id ?? '';
   const defaultSecondaryAccountId = activeCashAccounts[1]?.id ?? '';
@@ -1260,7 +1289,7 @@ export default function App() {
     recurringRules: data.recurringRules,
     budgets: data.budgets,
   }), [lookups, data.transactions, data.recurringRules, data.budgets]);
-  const selectedAccount = cashAccounts.find((account) => account.id === selectedAccountId) || cashAccounts[0] || null;
+  const selectedAccount = ledgerAccounts.find((account) => account.id === selectedAccountId) || ledgerAccounts[0] || null;
   const recurringModalRule = data.recurringRules.find((rule) => rule.id === recurringModalRuleId) || null;
   const filledBatchRowCount = getMeaningfulBatchTransactionRows(batchTransactionRows).length;
   const selectedAccountFilter = filters.accountFilter === 'all' ? 'all' : Number(filters.accountFilter);
@@ -1276,8 +1305,11 @@ export default function App() {
     warningThreshold: lookups.cashWarningThreshold,
   });
   const sortedVisibleEntries = useMemo(
-    () => sortLedgerEntries(projection.visibleEntries, ledgerSort),
-    [projection.visibleEntries, ledgerSort],
+    () => sortLedgerEntries(projection.visibleEntries.filter((entry) => matchesLedgerScope(entry, ledgerScope)).map((entry) => {
+      const showDestination = entry.toAccount && (selectedAccountFilter === entry.toAccountId || (selectedAccountFilter === 'all' && ledgerScope === 'credit' && entry.toAccount.trackingType === 'credit'));
+      return showDestination ? { ...entry, accountBalanceAfter: entry.toAccountBalanceAfter } : entry;
+    }), ledgerSort),
+    [projection.visibleEntries, ledgerSort, ledgerScope, selectedAccountFilter],
   );
   const selectableLedgerEntries = sortedVisibleEntries.filter(isSelectableLedgerEntry);
   const selectedLedgerEntries = sortedVisibleEntries.filter((entry) => (
@@ -1290,13 +1322,16 @@ export default function App() {
     !editingTransactionId && transactionDraft.recurringRuleId && transactionDraft.occurrenceKey,
   );
   const budgetRange = useMemo(() => getMonthBounds(budgetMonth), [budgetMonth]);
+  const budgetMonths = useMemo(() => Array.from({ length: budgetVisibleMonths }, (_, index) => shiftMonthKey(budgetMonth, index)), [budgetMonth, budgetVisibleMonths]);
+  const budgetLastDate = getMonthBounds(budgetMonths[budgetMonths.length - 1]).endDate;
+  const budgetHistoryStart = [budgetRange.startDate, ...data.transactions.map((item) => item.date), ...data.recurringRules.map((item) => item.startsOn), ...data.budgets.map((item) => item.month ? `${item.month}-01` : String(item.createdAt || '').slice(0, 10))].filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date)).sort()[0];
   const budgetProjection = useMemo(() => buildProjection({
     accounts: data.accounts,
     transactions: data.transactions,
     recurringRules: data.recurringRules,
     recurringOverrides: data.recurringOverrides,
-    startDate: budgetRange.startDate,
-    endDate: budgetRange.endDate,
+    startDate: budgetHistoryStart,
+    endDate: budgetLastDate,
     statusFilter: 'all',
     accountFilter: 'all',
     warningThreshold: lookups.cashWarningThreshold,
@@ -1305,8 +1340,8 @@ export default function App() {
     data.transactions,
     data.recurringRules,
     data.recurringOverrides,
-    budgetRange.startDate,
-    budgetRange.endDate,
+    budgetHistoryStart,
+    budgetLastDate,
     lookups.cashWarningThreshold,
   ]);
   const budgetInsights = useMemo(() => buildBudgetInsights({
@@ -1314,6 +1349,28 @@ export default function App() {
     entries: budgetProjection.allEntries,
     monthKey: budgetMonth,
   }), [data.budgets, budgetProjection.allEntries, budgetMonth]);
+  const budgetMonthSpecs = useMemo(() => budgetMonths.map((month) => ({
+    month,
+    insights: buildBudgetInsights({ budgets: data.budgets, entries: budgetProjection.allEntries, monthKey: month }),
+  })), [budgetMonths, data.budgets, budgetProjection.allEntries]);
+  const budgetDisplayRows = [...budgetPlannerRows];
+  budgetMonthSpecs.flatMap((spec) => spec.insights.summaries).forEach((summary) => {
+    if (!budgetDisplayRows.some((row) => row.direction === summary.direction && row.category.toLowerCase() === summary.category.toLowerCase())) {
+      budgetDisplayRows.push({ rowId: `future-${summary.direction}-${summary.category.toLowerCase()}`, ...summary, amount: summary.hasBudget ? formatCurrency(summary.amount) : '', notes: summary.notes || '', group: summary.group && (summary.group !== 'Other' || summary.explicitGroup) ? summary.group : summary.direction === 'income' ? 'Income' : /\b(saving|emergency fund|reserve)\b/i.test(summary.category) ? 'Savings' : /\b(rent|mortgage|utility|water|power|electric|gas|internet|cell|phone|insurance|tax|loan|bill)\b/i.test(summary.category) ? 'Bills' : 'Usual Expenses' });
+    }
+  });
+  const savedBudgetGroups = data.budgetPreferences?.groups || [];
+  const budgetGroupOrder = [...new Set([...savedBudgetGroups, ...budgetDisplayRows.filter((row) => row.direction === 'expense').map((row) => row.group || 'Usual Expenses')])];
+  if (!budgetGroupOrder.includes('Income')) budgetGroupOrder.unshift('Income');
+  const budgetCategoryKey = (row) => `${row.direction}|${row.category.trim().toLowerCase()}`;
+  const budgetCategoryOrder = data.budgetPreferences?.categoryOrder || [];
+  const hiddenBudgetGroups = data.budgetPreferences?.hiddenGroups || [];
+  const hiddenBudgetCategories = data.budgetPreferences?.hiddenCategories || [];
+  const allBudgetGroups = toActualCategoryGroups(budgetDisplayRows, budgetGroupOrder).map((group) => ({ ...group, categories: [...group.categories].sort((left, right) => {
+    const index = (item) => { const found = budgetCategoryOrder.indexOf(budgetCategoryKey(item.cashMapRow)); return found < 0 ? Number.MAX_SAFE_INTEGER : found; };
+    return index(left) - index(right) || left.name.localeCompare(right.name);
+  }) }));
+  const actualBudgetCategoryGroups = allBudgetGroups.filter((group) => showHiddenBudgetItems || !hiddenBudgetGroups.includes(group.name)).map((group) => ({ ...group, allCategories: group.categories, categories: group.categories.filter((category) => showHiddenBudgetItems || !hiddenBudgetCategories.includes(budgetCategoryKey(category.cashMapRow))) }));
   const reconciliationCandidates = data.transactions
     .filter((transaction) => {
       const accountId = Number(reconciliationDraft.accountId);
@@ -1359,14 +1416,14 @@ export default function App() {
   }, [activeAccountIdsKey, activeCashAccounts.length, defaultActiveAccountId, defaultSecondaryAccountId]);
 
   useEffect(() => {
-    if (!cashAccounts.length) {
+    if (!ledgerAccounts.length) {
       setSelectedAccountId(null);
       return;
     }
-    if (!selectedAccountId || !cashAccounts.some((account) => account.id === selectedAccountId)) {
-      setSelectedAccountId(cashAccounts[0].id);
+    if (!selectedAccountId || !ledgerAccounts.some((account) => account.id === selectedAccountId)) {
+      setSelectedAccountId(ledgerAccounts[0].id);
     }
-  }, [cashAccounts, cashAccountIdsKey, selectedAccountId]);
+  }, [ledgerAccounts, cashAccountIdsKey, selectedAccountId]);
 
   useEffect(() => {
     setBudgetPlannerRows(buildBudgetPlannerRows({
@@ -1415,6 +1472,9 @@ export default function App() {
         recurringRules: payload.recurringRules,
         recurringOverrides: payload.recurringOverrides,
         budgets: payload.budgets,
+        budgetPreferences: payload.budgetPreferences || { mode: 'tracking', groups: [] },
+        bankConnections: payload.bankConnections || [],
+        bankSyncItems: payload.bankSyncItems || [],
         reconciliations: payload.reconciliations,
         loanPayments: payload.loanPayments || [],
         loanDraws: payload.loanDraws || [],
@@ -1475,6 +1535,9 @@ export default function App() {
           recurringRules: [],
           recurringOverrides: [],
           budgets: [],
+          budgetPreferences: { mode: 'tracking', groups: [] },
+          bankConnections: [],
+          bankSyncItems: [],
           reconciliations: [],
           loanPayments: [],
           loanDraws: [],
@@ -1612,6 +1675,9 @@ export default function App() {
         recurringRules: [],
         recurringOverrides: [],
         budgets: [],
+        budgetPreferences: { mode: 'tracking', groups: [] },
+        bankConnections: [],
+        bankSyncItems: [],
         reconciliations: [],
         loanPayments: [],
         loanDraws: [],
@@ -1673,7 +1739,7 @@ export default function App() {
   }
 
   async function openSettings(tab = 'profile') {
-    const activeTab = ['households', 'admin-households'].includes(tab) ? tab : isAdmin ? tab : 'profile';
+    const activeTab = ['budget', 'households', 'admin-households'].includes(tab) ? tab : isAdmin ? tab : 'profile';
     setSettingsOpen(true);
     setSettingsTab(activeTab);
     setSettingsMessage({ type: '', message: '' });
@@ -2191,11 +2257,11 @@ export default function App() {
   function resetTransactionEditor() {
     setTransactionError('');
     setEditingTransactionId(null);
-    setTransactionDraft(getDefaultTransactionDraft(activeCashAccounts));
+    setTransactionDraft(getDefaultTransactionDraft(activeLedgerAccounts));
   }
 
   function resetBatchTransactionEditor() {
-    setBatchTransactionRows(getDefaultBatchTransactionRows(activeCashAccounts));
+    setBatchTransactionRows(getDefaultBatchTransactionRows(activeLedgerAccounts));
   }
 
   function resetTransactionImport() {
@@ -2205,46 +2271,54 @@ export default function App() {
 
   function resetRuleEditor() {
     setEditingRuleId(null);
-    setRuleDraft(getDefaultRuleDraft(activeCashAccounts));
+    setRuleDraft(getDefaultRuleDraft(activeLedgerAccounts));
   }
 
   function resetOverrideEditor() {
     setOverrideDraft(null);
   }
 
-  function updateBudgetPlannerRow(rowId, patch) {
-    setBudgetPlannerRows((current) => current.map((row) => (
-      row.rowId === rowId ? { ...row, ...patch } : row
-    )));
+  async function addBudgetPlannerCategory(name, group) {
+    const category = name.trim();
+    if (!category) return false;
+    const direction = group === 'Income' ? 'income' : 'expense';
+    const key = `${direction}|${category.toLowerCase()}`;
+    if (budgetDisplayRows.some((row) => `${row.direction}|${row.category.trim().toLowerCase()}` === key)) { setBanner({ type: 'error', message: 'That category already exists.' }); return false; }
+    try {
+      const payload = { scope: 'default', category, direction, mode: direction === 'income' ? 'goal' : 'limit', amount: 0, notes: '', group, explicitGroup: true, carryover: false };
+      const save = () => budgetApi.saveBudgetPlanner([payload]);
+      const pending = budgetSaveQueue.current.then(save, save);
+      budgetSaveQueue.current = pending;
+      const response = await pending;
+      setData((current) => ({ ...current, budgets: response.budgets }));
+      return true;
+    } catch (error) { setFailure(error); return false; }
   }
 
-  function addBudgetPlannerCategory() {
-    const category = budgetPlannerCategory.trim();
-    if (!category) return;
-    const direction = budgetPlannerDirection === 'income' ? 'income' : 'expense';
-    const key = `${direction}|${category.toLowerCase()}`;
-    setBudgetPlannerRows((current) => {
-      if (current.some((row) => `${row.direction}|${row.category.trim().toLowerCase()}` === key)) {
-        return current;
+  async function updateBudgetPreferences(change) {
+    try {
+      const save = async () => {
+        const { preferences } = await budgetApi.getBudgetPreferences();
+        return budgetApi.saveBudgetPreferences({ ...preferences, ...change(preferences) });
+      };
+      const pending = budgetSaveQueue.current.then(save, save);
+      budgetSaveQueue.current = pending;
+      const response = await pending;
+      setData((current) => ({ ...current, budgetPreferences: response.preferences }));
+      return true;
+    } catch (error) { setFailure(error); return false; }
+  }
+
+  async function addBudgetGroup(name) {
+    const group = name.trim();
+    if (!group || group.toLowerCase() === 'income') return false;
+    try {
+      if (budgetGroupOrder.some((existing) => existing.toLowerCase() === group.toLowerCase())) {
+        setBanner({ type: 'error', message: 'A group with that name already exists.' });
+        return false;
       }
-      return [
-        ...current,
-        {
-          rowId: `budget-${direction}-${category.toLowerCase()}`,
-          defaultBudgetId: null,
-          monthBudgetId: null,
-          category,
-          direction,
-          amount: '',
-          mode: direction === 'income' ? 'goal' : 'limit',
-          notes: '',
-        },
-      ].sort((left, right) => {
-        if (left.direction !== right.direction) return left.direction === 'income' ? -1 : 1;
-        return left.category.localeCompare(right.category);
-      });
-    });
-    setBudgetPlannerCategory('');
+      return await updateBudgetPreferences((preferences) => ({ groups: [...new Set([...(preferences.groups || []), ...budgetGroupOrder, group])] }));
+    } catch (error) { setFailure(error); return false; }
   }
 
   function resetReconciliationEditor() {
@@ -2257,14 +2331,15 @@ export default function App() {
     try {
       const payload = {
         ...accountDraft,
-        trackingType: 'cash',
-        accountType: accountDraft.accountType,
-        openingBalance: Number(accountDraft.openingBalance || 0),
+        trackingType: accountDraft.trackingType,
+        accountType: accountDraft.trackingType === 'credit' ? 'Credit Card' : accountDraft.accountType,
+        openingBalance: accountDraft.trackingType === 'credit' ? -Math.abs(Number(accountDraft.openingBalance || 0)) : Number(accountDraft.openingBalance || 0),
         openingBalanceDate: accountDraft.openingBalanceDate,
         sortOrder: Number(accountDraft.sortOrder || 0),
         warningBalance: Number(accountDraft.warningBalance || 0),
         minimumBalance: Number(accountDraft.minimumBalance || 0),
         loanDetails: null,
+        creditDetails: accountDraft.trackingType === 'credit' ? { statementDay: Number(accountDraft.statementDay), dueDay: Number(accountDraft.dueDay), paymentAccountId: accountDraft.paymentAccountId ? Number(accountDraft.paymentAccountId) : null, minimumEstimate: Number(accountDraft.minimumEstimate || 0), weekendAdjustment: accountDraft.weekendAdjustment } : null,
       };
       if (editingAccountId) {
         await budgetApi.updateAccount(editingAccountId, payload);
@@ -2370,7 +2445,7 @@ export default function App() {
 
     setBusy(true);
     try {
-      const importedTransactions = await buildImportedTransactionsFromWorkbook(transactionImportFile, cashAccounts);
+      const importedTransactions = await buildImportedTransactionsFromWorkbook(transactionImportFile, ledgerAccounts);
       const response = await budgetApi.createTransactionsBatch(importedTransactions);
       setSuccess(`${response.transactions.length} transactions imported from ${transactionImportFile.name}.`);
       resetTransactionImport();
@@ -2444,29 +2519,174 @@ export default function App() {
     }
   }
 
-  async function saveBudgetPlanner() {
-    setBusy(true);
+  async function saveBudgetCategory(rowId, patch) {
+    const row = budgetDisplayRows.find((item) => item.rowId === rowId);
+    if (!row) return;
     try {
-      const scope = budgetSaveScope === 'month' ? 'month' : 'default';
-      const payload = budgetPlannerRows.map((row) => ({
-        id: scope === 'month' ? row.monthBudgetId : row.defaultBudgetId,
-        scope,
-        month: scope === 'month' ? budgetMonth : null,
-        category: row.category,
-        direction: row.direction,
-        mode: row.mode,
-        amount: parseCurrencyInput(row.amount),
-        notes: row.notes,
-        enabled: parseCurrencyInput(row.amount) > 0,
-      }));
-      const response = await budgetApi.saveBudgetPlanner(payload);
-      setSuccess(`Budget planner saved as ${scope === 'month' ? 'this month only' : 'ongoing defaults'}. ${response.summary.created} created, ${response.summary.updated} updated, ${response.summary.deleted} removed.`);
+      const save = async () => {
+        const current = await budgetApi.listBudgets();
+        const records = current.budgets.filter((item) => item.direction === row.direction && item.category.trim().toLowerCase() === row.category.trim().toLowerCase());
+        const grouping = Object.hasOwn(patch, 'group') ? { explicitGroup: true } : {};
+        const payload = records.length ? records.map((item) => ({ ...item, ...patch, ...grouping })) : [{ scope: 'default', category: row.category, direction: row.direction, mode: row.mode, amount: 0, notes: row.notes, group: row.group, carryover: row.carryover, ...patch, ...grouping }];
+        return budgetApi.saveBudgetPlanner(payload);
+      };
+      const pending = budgetSaveQueue.current.then(save, save);
+      budgetSaveQueue.current = pending;
+      const response = await pending;
+      setData((current) => ({ ...current, budgets: response.budgets }));
+      return true;
+    } catch (error) { setFailure(error); return false; }
+  }
+
+  async function editBudgetItem(kind, action, item) {
+    const name = kind === 'group' ? item.name : item.category;
+    const newName = action === 'rename' ? window.prompt(`Rename ${kind}`, name)?.trim() : '';
+    if (action === 'rename' && (!newName || newName === name)) return;
+    if (action === 'delete' && !window.confirm(kind === 'group' ? `Delete the group "${name}"? Its categories will move to Other; their activity and budgets will be kept.` : `Delete "${name}" and its budget amounts? Categories with transaction or recurring history cannot be deleted; use Hide instead.`)) return;
+    try {
+      const categories = kind === 'group' ? item.categories.map((category) => category.cashMapRow.category) : undefined;
+      const save = () => budgetApi.editBudgetStructure({ kind, action, name, newName, direction: item.direction, categories });
+      const pending = budgetSaveQueue.current.then(save, save);
+      budgetSaveQueue.current = pending;
+      await pending;
       await loadWorkspace();
-    } catch (error) {
-      setFailure(error);
-    } finally {
-      setBusy(false);
+    } catch (error) { setFailure(error); }
+  }
+
+  function setBudgetItemHidden(kind, item) {
+    const field = kind === 'group' ? 'hiddenGroups' : 'hiddenCategories';
+    const key = kind === 'group' ? item.name : budgetCategoryKey(item);
+    return updateBudgetPreferences((preferences) => {
+      const list = preferences[field] || [];
+      return { [field]: list.includes(key) ? list.filter((entry) => entry !== key) : [...list, key] };
+    });
+  }
+
+  function reorderBudgetGroup(source, target, direction) {
+    return updateBudgetPreferences(() => ({ groups: reorderGroups(budgetGroupOrder, source, target, direction) }));
+  }
+
+  async function reorderBudgetCategory(row, targetRow, destinationGroup, after = false) {
+    if (row.direction === 'income' ? destinationGroup !== 'Income' : destinationGroup === 'Income') { setBanner({ type: 'error', message: 'Income and expense categories cannot be moved between each other.' }); return; }
+    if (row.direction === 'expense' && row.group !== destinationGroup && !await saveBudgetCategory(row.rowId, { group: destinationGroup })) return;
+    const keys = allBudgetGroups.flatMap((group) => group.categories.map((category) => budgetCategoryKey(category.cashMapRow)));
+    const source = budgetCategoryKey(row);
+    const remaining = keys.filter((key) => key !== source);
+    const targetIndex = targetRow ? remaining.indexOf(budgetCategoryKey(targetRow)) : -1;
+    remaining.splice(targetIndex < 0 ? remaining.length : targetIndex + (after ? 1 : 0), 0, source);
+    return updateBudgetPreferences(() => ({ categoryOrder: remaining }));
+  }
+
+  function moveBudgetCategory(row, direction) {
+    const group = allBudgetGroups.find((item) => item.name === (row.direction === 'income' ? 'Income' : row.group));
+    if (!group) return;
+    const rows = group.categories.map((item) => item.cashMapRow);
+    const index = rows.findIndex((item) => budgetCategoryKey(item) === budgetCategoryKey(row));
+    if (index < 0 || (direction === 'up' && index === 0) || (direction === 'down' && index === rows.length - 1)) return;
+    return reorderBudgetCategory(row, rows[direction === 'up' ? index - 1 : index + 2] || null, group.name);
+  }
+
+  function sortBudgetGroup(group, reverse) {
+    const sorted = [...group.categories].sort((a, b) => (reverse ? -1 : 1) * a.name.localeCompare(b.name));
+    const keys = allBudgetGroups.flatMap((item) => (item.name === group.name ? sorted : item.categories).map((category) => budgetCategoryKey(category.cashMapRow)));
+    return updateBudgetPreferences(() => ({ categoryOrder: keys }));
+  }
+
+  async function saveBudgetCell(row, month, value, previousAmount) {
+    const cleaned = String(value).trim().replace(/[$,\s]/g, '');
+    if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(cleaned)) {
+      setBanner({ type: 'error', message: 'Enter a nonnegative budget amount with at most two decimal places.' });
+      await loadWorkspace();
+      return;
     }
+    const amount = Number(cleaned);
+    if (amount === previousAmount) return;
+    try {
+      const save = async () => {
+        const { budgets } = await budgetApi.listBudgets();
+        const sameCategory = (item) => item.direction === row.direction && item.category.trim().toLowerCase() === row.category.trim().toLowerCase();
+        const existing = budgets.find((item) => sameCategory(item) && item.scope === 'month' && item.month === month);
+        const metadata = existing || budgets.find((item) => sameCategory(item) && (item.scope || 'default') === 'default');
+        return budgetApi.saveBudgetPlanner([{ id: existing?.id, scope: 'month', month, category: row.category, direction: row.direction, mode: metadata?.mode ?? row.mode, amount, notes: metadata?.notes ?? row.notes, group: metadata?.group ?? row.group, explicitGroup: metadata?.explicitGroup ?? row.explicitGroup, carryover: metadata?.carryover ?? row.carryover }]);
+      };
+      const pending = budgetSaveQueue.current.then(save, save);
+      budgetSaveQueue.current = pending;
+      const response = await pending;
+      setData((current) => ({ ...current, budgets: response.budgets }));
+    } catch (error) { setFailure(error); await loadWorkspace(); }
+  }
+
+  async function applyBudgetMonthAction(month, action, selectedRow = null) {
+    const labels = { copy: "copy the previous month's budgets", zero: 'set all category budgets to zero', 3: 'use the previous 3 months of cleared activity', 6: 'use the previous 6 months of cleared activity', 12: 'use the previous 12 months of cleared activity' };
+    if (!window.confirm(`For ${formatMonthLabel(`${month}-01`)}${selectedRow ? `, ${selectedRow.category}` : ''}, ${labels[action]}? This replaces ${selectedRow ? 'the category amount' : "that month's category amounts"}.`)) return;
+    try {
+      const save = async () => {
+        const { budgets } = await budgetApi.listBudgets();
+        const payload = createMonthBudgetPayload({ rows: selectedRow ? [selectedRow] : budgetDisplayRows, budgets, entries: budgetProjection.allEntries, month, action });
+        return budgetApi.saveBudgetPlanner(payload);
+      };
+      const pending = budgetSaveQueue.current.then(save, save);
+      budgetSaveQueue.current = pending;
+      const response = await pending;
+      setData((current) => ({ ...current, budgets: response.budgets }));
+      setSuccess(`${formatMonthLabel(`${month}-01`)} budgets updated.`);
+    } catch (error) { setFailure(error); }
+  }
+
+  async function saveBudgetMode(mode) {
+    setBudgetBankBusy(true);
+    try {
+      await budgetApi.saveBudgetPreferences({ ...(data.budgetPreferences || {}), mode });
+      await loadWorkspace();
+      setSuccess(`Budget mode set to ${mode === 'envelope' ? 'Envelope' : 'Tracking'}.`);
+    } catch (error) { setFailure(error); }
+    finally { setBudgetBankBusy(false); }
+  }
+
+  async function connectSimplefin(event) {
+    event.preventDefault();
+    setBudgetBankBusy(true);
+    try {
+      await budgetApi.connectSimplefin({ setupToken: simplefinToken, name: simplefinName });
+      setSimplefinToken(''); setSimplefinName('');
+      await loadWorkspace();
+      setSuccess('SimpleFIN connection added. Map its accounts and sync to begin importing.');
+    } catch (error) { setFailure(error); }
+    finally { setBudgetBankBusy(false); }
+  }
+
+  async function updateSimplefinMapping(connectionId, mappings) {
+    setBudgetBankBusy(true);
+    try { await budgetApi.updateSimplefinMappings(connectionId, mappings); await loadWorkspace(); }
+    catch (error) { setFailure(error); }
+    finally { setBudgetBankBusy(false); }
+  }
+
+  async function syncSimplefin(connectionId) {
+    setBudgetBankBusy(true);
+    try {
+      const result = await budgetApi.syncSimplefin(connectionId);
+      await loadWorkspace();
+      setSuccess(`Bank sync complete: ${result.cleared} matched and cleared, ${result.queued} need review, ${result.ignored} already imported or unmapped.`);
+    } catch (error) { setFailure(error); await loadWorkspace(); }
+    finally { setBudgetBankBusy(false); }
+  }
+
+  async function disconnectSimplefin(connectionId) {
+    setBudgetBankBusy(true);
+    try {
+      await budgetApi.deleteSimplefin(connectionId);
+      await loadWorkspace();
+      setSuccess('SimpleFIN connection removed. Existing ledger transactions remain.');
+    } catch (error) { setFailure(error); }
+    finally { setBudgetBankBusy(false); }
+  }
+
+  async function resolveBankReviewItem(item, action, transactionId = null) {
+    setBudgetBankBusy(true);
+    try { await budgetApi.resolveBankSyncItem(item.id, { action, transactionId }); await loadWorkspace(); }
+    catch (error) { setFailure(error); }
+    finally { setBudgetBankBusy(false); }
   }
 
   async function saveReconciliation(event) {
@@ -2514,20 +2734,26 @@ export default function App() {
     setAccountDraft({
       name: account.name,
       institution: account.institution,
-      trackingType: 'cash',
+      trackingType: account.trackingType || 'cash',
       accountType: account.accountType || lookups.cashAccountTypes[0],
       color: account.color,
-      openingBalance: String(account.openingBalance),
+      openingBalance: String(account.trackingType === 'credit' ? Math.abs(account.openingBalance) : account.openingBalance),
       openingBalanceDate: account.openingBalanceDate,
       notes: account.notes,
       sortOrder: String(account.sortOrder),
       isActive: account.isActive,
       warningBalance: String(account.warningBalance ?? lookups.cashWarningThreshold),
       minimumBalance: String(account.minimumBalance ?? 0),
+      statementDay: String(account.creditDetails?.statementDay ?? 15),
+      dueDay: String(account.creditDetails?.dueDay ?? 10),
+      paymentAccountId: account.creditDetails?.paymentAccountId || '',
+      minimumEstimate: String(account.creditDetails?.minimumEstimate ?? 0),
+      weekendAdjustment: account.creditDetails?.weekendAdjustment || 'none',
     });
   }
 
   function editTransaction(transaction) {
+    if (transaction.sourceType === 'credit-payment') { if (transaction.toAccount) editAccount(transaction.toAccount); return; }
     setActiveView('transactions');
     setTransactionEntryMode('single');
     setEditingTransactionId(transaction.sourceType === 'manual' ? transaction.id : null);
@@ -2620,13 +2846,13 @@ export default function App() {
   }
 
   function addBatchTransactionRow() {
-    setBatchTransactionRows((current) => [...current, createBatchTransactionRow(activeCashAccounts)]);
+    setBatchTransactionRows((current) => [...current, createBatchTransactionRow(activeLedgerAccounts)]);
   }
 
   function removeBatchTransactionRow(rowId) {
     setBatchTransactionRows((current) => {
       if (current.length === 1) {
-        return [createBatchTransactionRow(activeCashAccounts)];
+        return [createBatchTransactionRow(activeLedgerAccounts)];
       }
       return current.filter((row) => row.rowId !== rowId);
     });
@@ -2902,7 +3128,7 @@ export default function App() {
           onChange={(event) => setTransactionDraft((current) => ({ ...current, accountId: Number(event.target.value) }))}
         >
           <option value="">Select account</option>
-          {activeCashAccounts.map((account) => (
+          {activeLedgerAccounts.map((account) => (
             <option key={account.id} value={account.id}>{account.name}</option>
           ))}
         </select>
@@ -2914,7 +3140,7 @@ export default function App() {
             onChange={(event) => setTransactionDraft((current) => ({ ...current, toAccountId: Number(event.target.value) }))}
           >
             <option value="">Select destination</option>
-            {activeCashAccounts.filter((account) => account.id !== transactionDraft.accountId).map((account) => (
+            {activeLedgerAccounts.filter((account) => account.id !== transactionDraft.accountId).map((account) => (
               <option key={account.id} value={account.id}>{account.name}</option>
             ))}
           </select>
@@ -2964,8 +3190,8 @@ export default function App() {
     account: <select aria-label="Account" required value={transactionDraft.accountId} onChange={(event) => {
       const accountId = Number(event.target.value);
       setTransactionDraft((draft) => ({ ...draft, accountId, toAccountId: draft.toAccountId === accountId ? '' : draft.toAccountId }));
-    }}><option value="">Select account</option>{cashAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>,
-    destination: transactionDraft.direction === 'transfer' && <select aria-label="Destination account" required value={transactionDraft.toAccountId} onChange={(event) => editField('toAccountId', event.target.value ? Number(event.target.value) : '')}><option value="">Select destination</option>{cashAccounts.filter((account) => account.id !== transactionDraft.accountId).map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>,
+    }}><option value="">Select account</option>{ledgerAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>,
+    destination: transactionDraft.direction === 'transfer' && <select aria-label="Destination account" required value={transactionDraft.toAccountId} onChange={(event) => editField('toAccountId', event.target.value ? Number(event.target.value) : '')}><option value="">Select destination</option>{ledgerAccounts.filter((account) => account.id !== transactionDraft.accountId).map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>,
     actions: <><button type="button" className="primary-button" disabled={busy} onClick={saveLedgerRow}>Save</button><button type="button" className="link-button" disabled={busy} onClick={closeTransactionEditor}>Cancel</button></>,
     error: transactionError && <p className="ledger-edit-error" role="alert">{transactionError}</p>,
   };
@@ -2976,7 +3202,7 @@ export default function App() {
     { label: 'Next 30 Days', startDate: today, endDate: addDays(today, 30) },
     { label: 'Next 90 Days', startDate: today, endDate: addDays(today, 90) },
   ];
-  const showsProjectionControls = hasActiveHousehold;
+  const showsProjectionControls = hasActiveHousehold && activeView !== 'budgets';
   const usesProjectionWindow = activeView === 'overview' || (activeView === 'transactions' && transactionsSection === 'ledger') || (activeView === 'accounts' && accountsSection === 'accounts');
 
   return (
@@ -3145,7 +3371,7 @@ export default function App() {
               onChange={(event) => setFilters((current) => ({ ...current, accountFilter: event.target.value === 'all' ? 'all' : Number(event.target.value) }))}
             >
               <option value="all">All accounts</option>
-              {cashAccounts.map((account) => (
+              {ledgerAccounts.map((account) => (
                 <option key={account.id} value={account.id}>
                   {account.name}
                 </option>
@@ -3416,7 +3642,7 @@ export default function App() {
                               onChange={(event) => updateBatchTransactionRow(row.rowId, { accountId: Number(event.target.value) })}
                             >
                               <option value="">Select account</option>
-                              {activeCashAccounts.map((account) => (
+                              {activeLedgerAccounts.map((account) => (
                                 <option key={account.id} value={account.id}>{account.name}</option>
                               ))}
                             </select>
@@ -3428,7 +3654,7 @@ export default function App() {
                                 onChange={(event) => updateBatchTransactionRow(row.rowId, { toAccountId: Number(event.target.value) })}
                               >
                                 <option value="">Select destination</option>
-                                {activeCashAccounts.filter((account) => account.id !== row.accountId).map((account) => (
+                                {activeLedgerAccounts.filter((account) => account.id !== row.accountId).map((account) => (
                                   <option key={account.id} value={account.id}>{account.name}</option>
                                 ))}
                               </select>
@@ -3482,6 +3708,7 @@ export default function App() {
           </SectionCard>
           </TransactionDialog>}
           <SectionCard title="Transaction Ledger" kicker="Projected and recorded transactions" actions={<button type="button" className="primary-button" disabled={busy} onClick={() => { closeTransactionEditor(); setTransactionEntryMode('single'); setTransactionDialogOpen(true); }}>Add Transaction</button>}>
+            <div className="ledger-scope-bar" role="group" aria-label="Transaction view"><div className="entry-mode-toggle">{[['all', 'All activity'], ['cash', 'Cash flow'], ['credit', 'Credit cards']].map(([value, label]) => <button type="button" key={value} className={`soft-button${ledgerScope === value ? ' active' : ''}`} aria-pressed={ledgerScope === value} onClick={() => { setLedgerScope(value); setSelectedLedgerEntryIds([]); }}>{label}</button>)}</div><label>Account <select aria-label="Ledger account" value={filters.accountFilter} onChange={(event) => setFilters((current) => ({ ...current, accountFilter: event.target.value === 'all' ? 'all' : Number(event.target.value) }))}><option value="all">All accounts</option>{ledgerAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label></div>
             <div className="ledger-toolbar">
               <label className="check-cell ledger-select-all">
                 <input
@@ -3559,7 +3786,7 @@ export default function App() {
                       <td>
                         {edit ? <div className="ledger-edit-stack">{edit.title}{edit.category}{edit.notes}</div> : <>
                           <div className="table-primary">{entry.title}</div>
-                          <div className="table-secondary">{entry.category || entry.sourceType}</div>
+                          <div className="table-secondary">{entry.category || (entry.sourceType === 'credit-payment' ? 'Estimated card payment' : entry.sourceType)}</div>
                         </>}
                       </td>
                       <td>
@@ -3588,6 +3815,8 @@ export default function App() {
                             </>
                           ) : entry.sourceType === 'opening' ? (
                             <span className="table-secondary">Starting balance</span>
+                          ) : entry.sourceType === 'credit-payment' ? (
+                            <button type="button" className="link-button" onClick={() => editTransaction(entry)}>Adjust card forecast</button>
                           ) : (
                             <button
                               type="button"
@@ -3657,7 +3886,7 @@ export default function App() {
                   onChange={(event) => setRuleDraft((current) => ({ ...current, accountId: Number(event.target.value) }))}
                 >
                   <option value="">Select account</option>
-                  {activeCashAccounts.map((account) => (
+                  {activeLedgerAccounts.map((account) => (
                     <option key={account.id} value={account.id}>{account.name}</option>
                   ))}
                 </select>
@@ -3669,7 +3898,7 @@ export default function App() {
                     onChange={(event) => setRuleDraft((current) => ({ ...current, toAccountId: Number(event.target.value) }))}
                   >
                     <option value="">Select destination</option>
-                    {activeCashAccounts.filter((account) => account.id !== ruleDraft.accountId).map((account) => (
+                    {activeLedgerAccounts.filter((account) => account.id !== ruleDraft.accountId).map((account) => (
                       <option key={account.id} value={account.id}>{account.name}</option>
                     ))}
                   </select>
@@ -3861,7 +4090,7 @@ export default function App() {
                         value={overrideDraft.accountId}
                         onChange={(event) => setOverrideDraft((current) => ({ ...current, accountId: Number(event.target.value) }))}
                       >
-                        {activeCashAccounts.map((account) => (
+                        {activeLedgerAccounts.map((account) => (
                           <option key={account.id} value={account.id}>{account.name}</option>
                         ))}
                       </select>
@@ -3872,7 +4101,7 @@ export default function App() {
                           value={overrideDraft.toAccountId}
                           onChange={(event) => setOverrideDraft((current) => ({ ...current, toAccountId: Number(event.target.value) }))}
                         >
-                          {activeCashAccounts.filter((account) => account.id !== overrideDraft.accountId).map((account) => (
+                          {activeLedgerAccounts.filter((account) => account.id !== overrideDraft.accountId).map((account) => (
                             <option key={account.id} value={account.id}>{account.name}</option>
                           ))}
                         </select>
@@ -3971,12 +4200,13 @@ export default function App() {
         <div className="content-grid split">
           <SectionCard
             title={editingAccountId ? 'Edit account' : 'Add account'}
-            kicker="Cash account setup"
+            kicker="Cash and credit-card accounts"
             actions={editingAccountId ? (
               <button type="button" className="soft-button" onClick={resetAccountEditor}>Cancel edit</button>
             ) : null}
           >
             <form className="form-grid" onSubmit={saveAccount}>
+              <Field label="Account kind" hint={editingAccountId ? 'Account kind cannot be changed after creation.' : undefined}><select value={accountDraft.trackingType} disabled={Boolean(editingAccountId)} onChange={(event) => setAccountDraft((current) => ({ ...current, trackingType: event.target.value }))}><option value="cash">Cash account</option><option value="credit">Credit card</option></select></Field>
               <Field label="Name">
                 <input
                   value={accountDraft.name}
@@ -3991,7 +4221,7 @@ export default function App() {
                   placeholder="Bank name or where the cash lives"
                 />
               </Field>
-              <Field label="Type">
+              {accountDraft.trackingType === 'cash' && <Field label="Type">
                 <select
                   value={accountDraft.accountType}
                   onChange={(event) => setAccountDraft((current) => ({ ...current, accountType: event.target.value }))}
@@ -4000,8 +4230,8 @@ export default function App() {
                     <option key={type} value={type}>{type}</option>
                   ))}
                 </select>
-              </Field>
-              <Field label="Opening balance">
+              </Field>}
+              <Field label={accountDraft.trackingType === 'credit' ? 'Opening amount owed' : 'Opening balance'}>
                 <input
                   type="number"
                   step="0.01"
@@ -4016,7 +4246,15 @@ export default function App() {
                   onChange={(event) => setAccountDraft((current) => ({ ...current, openingBalanceDate: event.target.value }))}
                 />
               </Field>
-              <Field label="Warning balance">
+              {accountDraft.trackingType === 'credit' && <>
+                <Field label="Statement closing day" hint="Day of the month; short months use their last day."><input type="number" min="1" max="31" required value={accountDraft.statementDay} onChange={(event) => setAccountDraft((current) => ({ ...current, statementDay: event.target.value }))} /></Field>
+                <Field label="Payment due day" hint="Uses the following month if it is on or before the closing day."><input type="number" min="1" max="31" required value={accountDraft.dueDay} onChange={(event) => setAccountDraft((current) => ({ ...current, dueDay: event.target.value }))} /></Field>
+                <Field label="Pay from cash account" hint="Choose a cash account to enable projected payments."><select value={accountDraft.paymentAccountId} onChange={(event) => setAccountDraft((current) => ({ ...current, paymentAccountId: event.target.value }))}><option value="">No payment forecast</option>{activeCashAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></Field>
+                <Field label="Monthly placeholder estimate" hint="The cash forecast uses at least this amount unless a recorded payment reduces it; it rises when the calculated amount owed is higher."><input type="number" min="0" step="0.01" value={accountDraft.minimumEstimate} onChange={(event) => setAccountDraft((current) => ({ ...current, minimumEstimate: event.target.value }))} /></Field>
+                <Field label="Weekend due-date adjustment" hint="Weekends only; confirm dates with the card issuer. Holidays are not adjusted."><select value={accountDraft.weekendAdjustment} onChange={(event) => setAccountDraft((current) => ({ ...current, weekendAdjustment: event.target.value }))}><option value="none">Use entered day</option><option value="previous">Previous weekday</option><option value="next">Next weekday</option></select></Field>
+                <div className="inline-note">Record card payments as transfers from the selected cash account to this card. Review any existing recurring card payment before enabling a forecast to avoid counting it twice.</div>
+              </>}
+              {accountDraft.trackingType === 'cash' && <><Field label="Warning balance">
                 <input
                   type="number"
                   step="0.01"
@@ -4031,7 +4269,7 @@ export default function App() {
                   value={accountDraft.minimumBalance}
                   onChange={(event) => setAccountDraft((current) => ({ ...current, minimumBalance: event.target.value }))}
                 />
-              </Field>
+              </Field></>}
               <Field label="Display color">
                 <div className="color-input">
                   <input
@@ -4066,7 +4304,7 @@ export default function App() {
                   checked={accountDraft.isActive}
                   onChange={(event) => setAccountDraft((current) => ({ ...current, isActive: event.target.checked }))}
                 />
-                <span>Include this account in active cash forecasting.</span>
+                <span>{accountDraft.trackingType === 'credit' ? 'Include this card in payment forecasts.' : 'Include this account in active cash forecasting.'}</span>
               </label>
               <div className="form-actions">
                 <button type="submit" className="primary-button" disabled={busy}>
@@ -4079,7 +4317,7 @@ export default function App() {
             </form>
           </SectionCard>
 
-          <SectionCard title="Account details" kicker="Cash health">
+          <SectionCard title="Account details" kicker="Cash and credit">
             {selectedAccount ? (
               <div className="account-detail-stack">
                 <div className="account-detail-header">
@@ -4101,7 +4339,7 @@ export default function App() {
                 </div>
 
                 {(() => {
-                  const summary = projection.accountSummaries.find((item) => item.id === selectedAccount.id);
+                  const summary = [...projection.accountSummaries, ...projection.creditAccountSummaries].find((item) => item.id === selectedAccount.id);
                   const latestReconciliation = data.reconciliations
                     .filter((item) => item.accountId === selectedAccount.id)
                     .sort((left, right) => right.statementEndingDate.localeCompare(left.statementEndingDate))[0];
@@ -4109,17 +4347,16 @@ export default function App() {
                     <>
                       <div className="metric-grid compact">
                         <MetricCard
-                          label="Range ending balance"
+                          label={selectedAccount.trackingType === 'credit' ? 'Projected card balance' : 'Range ending balance'}
                           value={formatCurrency(summary?.endBalance ?? selectedAccount.openingBalance)}
-                          meta={summary ? `Lowest ${formatCurrency(summary.minBalance)} on ${formatDateLabel(summary.minBalanceDate)}` : `Opening ${formatCurrency(selectedAccount.openingBalance)}`}
+                          meta={summary && selectedAccount.trackingType !== 'credit' ? `Lowest ${formatCurrency(summary.minBalance)} on ${formatDateLabel(summary.minBalanceDate)}` : `Opening ${formatCurrency(selectedAccount.openingBalance)}`}
                           tone="cool"
                         />
-                        <MetricCard label="Warning balance" value={formatCurrency(selectedAccount.warningBalance ?? lookups.cashWarningThreshold)} meta="Low-balance warning line" tone="sand" />
-                        <MetricCard label="Minimum floor" value={formatCurrency(selectedAccount.minimumBalance ?? 0)} meta="Higher severity if crossed" tone="rose" />
+                        {selectedAccount.trackingType !== 'credit' && <><MetricCard label="Warning balance" value={formatCurrency(selectedAccount.warningBalance ?? lookups.cashWarningThreshold)} meta="Low-balance warning line" tone="sand" /><MetricCard label="Minimum floor" value={formatCurrency(selectedAccount.minimumBalance ?? 0)} meta="Higher severity if crossed" tone="rose" /></>}
                         <MetricCard label="Last reconciliation" value={latestReconciliation ? formatDateLabel(latestReconciliation.statementEndingDate) : 'None'} meta={latestReconciliation ? formatCurrency(latestReconciliation.closingBalance) : 'No saved statement yet'} tone="teal" />
                       </div>
                       <div className="inline-note">
-                        Opening {formatCurrency(selectedAccount.openingBalance)} on {formatDateLabel(selectedAccount.openingBalanceDate)}. {selectedAccount.isActive ? 'This account is active in cash forecasting.' : 'This account is archived from active cash forecasting.'}
+                        Opening {formatCurrency(selectedAccount.openingBalance)} on {formatDateLabel(selectedAccount.openingBalanceDate)}. {selectedAccount.trackingType === 'credit' ? 'Credit balances are separate from cash; projected payments affect cash on their due dates.' : selectedAccount.isActive ? 'This account is active in cash forecasting.' : 'This account is archived from active cash forecasting.'}
                       </div>
                     </>
                   );
@@ -4130,8 +4367,8 @@ export default function App() {
                   <span>Select an account to inspect or edit it.</span>
                 </div>
                 <div className="account-card-grid">
-                  {cashAccounts.map((account) => {
-                    const summary = projection.accountSummaries.find((item) => item.id === account.id);
+                  {ledgerAccounts.map((account) => {
+                    const summary = [...projection.accountSummaries, ...projection.creditAccountSummaries].find((item) => item.id === account.id);
                     return (
                       <article
                         key={account.id}
@@ -4163,7 +4400,7 @@ export default function App() {
                       </article>
                     );
                   })}
-                  {!cashAccounts.length ? (
+                  {!ledgerAccounts.length ? (
                     <div className="empty-state">Create your first cash account to start building a cash forecast.</div>
                   ) : null}
                 </div>
@@ -4213,205 +4450,60 @@ export default function App() {
       ) : null}
 
       {hasActiveHousehold && activeView === 'budgets' ? (
-        <div className="content-grid">
+        <div className="content-grid budget-page">
           <SectionCard
-            title="Budget planner"
-            kicker="Ongoing monthly budget with month-specific review"
+            title="Budget"
+            kicker="Plan across months"
             actions={(
-              <div className="form-actions">
-                <input
-                  type="month"
-                  value={budgetMonth}
-                  onChange={(event) => {
-                    setBudgetMonth(event.target.value);
-                  }}
-                />
-                <select value={budgetSaveScope} onChange={(event) => setBudgetSaveScope(event.target.value)}>
-                  <option value="default">Save ongoing</option>
-                  <option value="month">Save this month only</option>
-                </select>
-                <button type="button" className="soft-button" onClick={() => setBudgetPlannerRows(buildBudgetPlannerRows({ summaries: budgetInsights.summaries }))}>
-                  Reset edits
-                </button>
-                <button type="button" className="primary-button" disabled={busy} onClick={saveBudgetPlanner}>
-                  Save budget
-                </button>
+              <div className="budget-toolbar">
+                <div className="budget-month-nav">
+                  <button type="button" className="soft-button" aria-label="Previous month" onClick={() => setBudgetMonth((month) => shiftMonthKey(month, -1))}>‹</button>
+                  <input aria-label="Budget month" type="month" value={budgetMonth} onChange={(event) => { if (/^\d{4}-\d{2}$/.test(event.target.value)) setBudgetMonth(event.target.value); }} />
+                  <button type="button" className="soft-button" aria-label="Next month" onClick={() => setBudgetMonth((month) => shiftMonthKey(month, 1))}>›</button>
+                </div>
+                <span className="budget-mode-chip">{data.budgetPreferences?.mode === 'envelope' ? 'Envelope' : 'Tracking'} method</span>
+                <label className="budget-month-count">Months <select aria-label="Number of months displayed" value={budgetVisibleMonths} onChange={(event) => setBudgetVisibleMonths(Number(event.target.value))}>{Array.from({ length: 6 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1} {index === 0 ? 'month' : 'months'}</option>)}</select></label>
+                <button type="button" className="soft-button budget-settings-button" aria-label="Budget settings" title="Budget settings" onClick={() => openSettings('budget')}>⚙</button>
               </div>
             )}
           >
-            <div className="metric-grid budget-metric-grid">
-              <SplitMetricCard
-                label="Income"
-                leftLabel="Budgeted"
-                leftValue={formatCurrency(budgetInsights.totals.budgetedIncome)}
-                rightLabel="Projected"
-                rightValue={formatCurrency(budgetInsights.totals.projectedIncome)}
-                meta={formatMonthLabel(`${budgetMonth}-01`)}
-                tone="cool"
-              />
-              <SplitMetricCard
-                label="Expenses"
-                leftLabel="Budgeted"
-                leftValue={formatCurrency(budgetInsights.totals.budgetedExpenses)}
-                rightLabel="Projected"
-                rightValue={formatCurrency(budgetInsights.totals.projectedExpenses)}
-                meta="Transfers ignored"
-                tone="sand"
-              />
-              <SplitMetricCard
-                label="Remaining Money"
-                leftLabel="Budgeted"
-                leftValue={formatCurrency(budgetInsights.totals.budgetedRemaining)}
-                rightLabel="Projected"
-                rightValue={formatCurrency(budgetInsights.totals.projectedRemaining)}
-                meta={`Actual remaining ${formatCurrency(budgetInsights.totals.actualRemaining)}`}
-                tone={budgetInsights.totals.projectedRemaining < 0 ? 'rose' : 'teal'}
-              />
-              <SplitMetricCard
-                label="Actuals Posted"
-                leftLabel="Income"
-                leftValue={formatCurrency(budgetInsights.totals.actualIncome)}
-                rightLabel="Expenses"
-                rightValue={formatCurrency(budgetInsights.totals.actualExpenses)}
-                meta="Actual + cleared only"
-                tone={budgetInsights.totals.actualRemaining < 0 ? 'rose' : 'teal'}
-              />
-              <SplitMetricCard
-                label="Review"
-                leftLabel="Warnings"
-                leftValue={String(budgetInsights.totals.warnings)}
-                rightLabel="Unbudgeted"
-                rightValue={formatCurrency(budgetInsights.totals.unbudgetedExpenses)}
-                meta={budgetInsights.totals.warnings ? 'Click to review budget warnings' : 'No projected budget issues'}
-                tone={budgetInsights.totals.warnings || budgetInsights.totals.unbudgetedExpenses ? 'rose' : 'cool'}
-                onClick={() => setShowBudgetWarnings((current) => !current)}
-              />
-            </div>
-            <div className="inline-note">
-              Rows appear automatically from income and expense categories used in this month plus saved ongoing budgets. Save ongoing to update future months, or save this month only to create an override for {formatMonthLabel(`${budgetMonth}-01`)}.
-            </div>
-            <div className="planner-add-row">
-              <select value={budgetPlannerDirection} onChange={(event) => setBudgetPlannerDirection(event.target.value)}>
-                <option value="expense">Expense</option>
-                <option value="income">Income</option>
-              </select>
-              <CategoryPicker
-                value={budgetPlannerCategory}
-                onChange={setBudgetPlannerCategory}
-                options={categoryOptions}
-                placeholder="Add a planned category with no activity yet"
-              />
-              <button type="button" className="soft-button" onClick={addBudgetPlannerCategory}>
-                Add planned category
-              </button>
-            </div>
-            {showBudgetWarnings ? (
-              budgetInsights.warnings.length ? (
-                <div className="warning-list">
-                  {budgetInsights.warnings.map((warning) => (
-                    <div key={`${warning.direction}-${warning.category}`} className="warning-item overdraft">
-                      <strong>{warning.direction === 'income' ? 'Income' : 'Expense'}: {warning.category}</strong>
-                      <span>{formatCurrency(warning.totalProjected)} projected against {formatCurrency(warning.amount)}</span>
-                      <span>{describeBudgetStatus(warning)}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="empty-state">No budget warnings for this month.</div>
-              )
-            ) : null}
-            <div className="table-wrap">
-              <table className="data-table budget-table">
-                <thead>
-                  <tr>
-                    <th>Type</th>
-                    <th>Category</th>
-                    <th>Budget</th>
-                    <th>Actual</th>
-                    <th>Projected Total</th>
-                    <th>Variance</th>
-                    <th>Status</th>
-                    <th>Source</th>
-                    <th>Notes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {budgetPlannerRows.map((row) => {
-                    const summary = budgetInsights.summaries.find((item) => (
-                      item.direction === row.direction
-                      && item.category.trim().toLowerCase() === row.category.trim().toLowerCase()
-                    ));
-                    const amountValue = parseCurrencyInput(row.amount);
-                    const remaining = summary ? summary.remaining : amountValue;
-                    const statusLabel = summary
-                      ? summary.status
-                      : amountValue > 0
-                        ? 'planned'
-                        : 'no-activity';
-                    const sourceLabel = summary?.scope === 'month'
-                      ? 'Month override'
-                      : summary?.scope === 'default'
-                        ? 'Ongoing'
-                        : 'Activity';
-                    return (
-                      <tr key={row.rowId}>
-                        <td>
-                          <span className={row.direction === 'income' ? 'pill income' : 'pill danger'}>{row.direction}</span>
-                        </td>
-                        <td>
-                          <div className="budget-category-cell">
-                            <strong>{row.category}</strong>
-                            <select
-                              value={row.mode}
-                              onChange={(event) => updateBudgetPlannerRow(row.rowId, { mode: event.target.value })}
-                            >
-                              {lookups.budgetModes.map((mode) => (
-                                <option key={mode} value={mode.toLowerCase()}>{mode}</option>
-                              ))}
-                            </select>
-                          </div>
-                        </td>
-                      <td>
-                        <input
-                          className="budget-amount-input"
-                          type="text"
-                          inputMode="decimal"
-                          value={row.amount}
-                          onFocus={(event) => event.target.select()}
-                          onChange={(event) => updateBudgetPlannerRow(row.rowId, {
-                            amount: event.target.value,
-                          })}
-                          onBlur={() => updateBudgetPlannerRow(row.rowId, {
-                            amount: formatCurrencyInput(row.amount),
-                          })}
-                          placeholder="$0.00"
-                        />
-                      </td>
-                      <td>{formatCurrency(summary?.actual ?? 0)}</td>
-                      <td>{formatCurrency(summary?.totalProjected ?? 0)}</td>
-                      <td>{amountValue > 0 || summary ? formatCurrency(remaining) : '—'}</td>
-                      <td>
-                        <span className={budgetStatusClassName(summary)}>
-                          {statusLabel}
-                        </span>
-                      </td>
-                      <td>{sourceLabel}</td>
-                      <td>
-                        <input
-                          value={row.notes}
-                          onChange={(event) => updateBudgetPlannerRow(row.rowId, { notes: event.target.value })}
-                          placeholder="Optional"
-                        />
-                      </td>
-                    </tr>
-                    );
+            <div className="budget-workspace-months" style={{ '--budget-months': budgetVisibleMonths }}>
+              <nav className="budget-month-strip" aria-label="Choose budget month">{Array.from({ length: 19 }, (_, index) => shiftMonthKey(budgetMonth, index - 6)).map((month) => <button type="button" key={month} aria-current={month === budgetMonth ? 'date' : undefined} className={budgetMonths.includes(month) ? 'selected' : ''} onClick={() => setBudgetMonth(month)}>{new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }).format(new Date(`${month}-01T00:00:00Z`))} <small>{month.slice(0, 4)}</small></button>)}</nav>
+              <div className="budget-sheet-scroll"><div className="budget-sheet" style={{ '--budget-months': budgetVisibleMonths }}>
+                <div className={`budget-month-cards${budgetSummariesCollapsed ? ' budget-summaries-collapsed' : ''}`}><div className="budget-month-spacer" aria-hidden="true" />
+                  {budgetMonthSpecs.map(({ month, insights }) => {
+                    const savings = insights.totals.projectedIncome - insights.totals.projectedExpenses;
+                    return <div className="budget-month-card" key={month}>
+                      <strong>{formatMonthLabel(`${month}-01`)}</strong>
+                      <details className="budget-month-menu"><summary aria-label={`Actions for ${month}`}>&#8942;</summary><div>
+                        <button type="button" onClick={() => applyBudgetMonthAction(month, 'copy')}>Copy last month&apos;s budget</button>
+                        <button type="button" onClick={() => applyBudgetMonthAction(month, 'zero')}>Set budgets to zero</button>
+                        {[3, 6, 12].map((count) => <button type="button" key={count} onClick={() => applyBudgetMonthAction(month, count)}>Set budgets to {count} month average</button>)}
+                      </div></details>
+                      <div className="budget-summary-totals"><div><span>&#9679; &nbsp;Income</span><b>{formatCurrency(insights.totals.actualIncome)} <i>of {formatCurrency(insights.totals.budgetedIncome)}</i></b></div><div><span>&#9679; &nbsp;Expenses</span><b>{formatCurrency(insights.totals.actualExpenses)} <i>of {formatCurrency(insights.totals.budgetedExpenses)}</i></b></div></div>
+                      <div className="budget-to-budget"><span>Projected savings:</span><b className={savings < 0 ? 'budget-negative' : ''}>{formatCurrency(savings)}</b></div>
+                    </div>;
                   })}
-                </tbody>
-              </table>
-              {!budgetPlannerRows.length ? (
-                <div className="empty-state">No budget activity or saved budget lines are available for this month yet.</div>
-              ) : null}
+                </div>
+                <div className="budget-table-tools"><button type="button" onClick={() => setShowHiddenBudgetItems((value) => !value)}>{showHiddenBudgetItems ? 'Hide hidden items' : 'Show hidden items'}</button></div>
+                <ActualBudgetTable categoryGroups={actualBudgetCategoryGroups} totalGroups={allBudgetGroups} accounts={data.accounts} monthSpecs={budgetMonthSpecs} budgets={data.budgets} transactions={budgetProjection.allEntries} mode={data.budgetPreferences?.mode || 'tracking'} collapsedGroups={budgetCollapsedGroups} onToggleGroup={(group) => setBudgetCollapsedGroups((current) => current.includes(group) ? current.filter((item) => item !== group) : [...current, group])} onRowChange={saveBudgetCategory} onSaveAmount={saveBudgetCell} onMonthAction={applyBudgetMonthAction} onAddGroup={addBudgetGroup} onAddCategory={addBudgetPlannerCategory} onGroupChange={(rowId, group) => saveBudgetCategory(rowId, { group })} groupOptions={budgetGroupOrder} hiddenGroups={hiddenBudgetGroups} hiddenCategories={hiddenBudgetCategories} onEditGroup={(action, group) => editBudgetItem('group', action, allBudgetGroups.find((item) => item.name === group.name))} onEditCategory={(action, row) => editBudgetItem('category', action, row)} onHideGroup={(group) => setBudgetItemHidden('group', group)} onHideCategory={(row) => setBudgetItemHidden('category', row)} onReorderGroup={reorderBudgetGroup} onReorderCategory={reorderBudgetCategory} onMoveCategory={moveBudgetCategory} onSortGroup={(group, reverse) => sortBudgetGroup(allBudgetGroups.find((item) => item.name === group.name), reverse)} />
+              </div></div>
             </div>
+          </SectionCard>
+          <PlaidBankPanel householdId={activeHousehold?.id} accounts={ledgerAccounts} transactions={data.transactions} onLedgerChange={loadWorkspace} />
+          <SectionCard title="Bank connections" kicker="SimpleFIN · powered by the Actual Budget integration model">
+            <p className="budget-help">Use <a href="https://bridge.simplefin.org/simplefin/create" target="_blank" rel="noreferrer">SimpleFIN Bridge</a> to create a setup token, then paste it below. Bank credentials stay encrypted on the CashMap server. Linked accounts import into your existing ledger.</p>
+            <form className="bank-connect-form" onSubmit={connectSimplefin}>
+              <input aria-label="Connection name" value={simplefinName} onChange={(event) => setSimplefinName(event.target.value)} placeholder="Connection name (optional)" />
+              <input aria-label="SimpleFIN setup token" value={simplefinToken} onChange={(event) => setSimplefinToken(event.target.value)} placeholder="Paste SimpleFIN setup token" required />
+              <button className="primary-button" disabled={budgetBankBusy || !simplefinToken}>Connect</button>
+            </form>
+            {(data.bankConnections || []).map((connection) => <div className="bank-connection" key={connection.id}>
+              <div className="bank-connection-head"><strong>{connection.name || 'SimpleFIN'}</strong><span>{connection.lastSyncedAt ? `Synced ${formatDateLabel(connection.lastSyncedAt.slice(0, 10))}` : 'Not synced yet'}</span></div>
+              {(connection.accounts || []).map((account) => <label className="bank-account-map" key={account.id}><span>{account.institution ? `${account.institution} · ` : ''}{account.name}</span><select aria-label={`CashMap account for ${account.name}`} value={connection.mappings?.[account.id] || ''} onChange={(event) => updateSimplefinMapping(connection.id, { ...connection.mappings, [account.id]: event.target.value })}><option value="">Choose account</option>{activeCashAccounts.map((cashAccount) => <option value={cashAccount.id} key={cashAccount.id}>{cashAccount.name}</option>)}</select></label>)}
+              <div className="form-actions"><button type="button" className="soft-button" disabled={budgetBankBusy} onClick={() => syncSimplefin(connection.id)}>Sync now</button><button type="button" className="soft-button danger-button" disabled={budgetBankBusy} onClick={() => disconnectSimplefin(connection.id)}>Disconnect</button>{connection.lastSyncError ? <span className="budget-negative">{connection.lastSyncError}</span> : null}</div>
+            </div>)}
+            {(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review').map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}
           </SectionCard>
         </div>
       ) : null}
@@ -4420,7 +4512,7 @@ export default function App() {
         <div className="content-grid split">
           <SectionCard title="Reconcile Account" kicker="Tie your ledger to a statement balance">
             <form className="form-grid" onSubmit={saveReconciliation}>
-              <Field label="Cash account">
+              <Field label="Account">
                 <select
                   value={reconciliationDraft.accountId}
                   onChange={(event) => {
@@ -4437,7 +4529,7 @@ export default function App() {
                   }}
                 >
                   <option value="">Select account</option>
-                  {cashAccounts.map((account) => (
+                  {ledgerAccounts.map((account) => (
                     <option key={account.id} value={account.id}>{account.name}</option>
                   ))}
                 </select>
@@ -4449,7 +4541,7 @@ export default function App() {
                   onChange={(event) => setReconciliationDraft((current) => ({ ...current, statementEndingDate: event.target.value }))}
                 />
               </Field>
-              <Field label="Opening balance">
+              <Field label="Opening balance" hint={accountMap[Number(reconciliationDraft.accountId)]?.trackingType === 'credit' ? 'Enter an amount owed as a negative balance.' : undefined}>
                 <input
                   type="number"
                   step="0.01"
@@ -4457,7 +4549,7 @@ export default function App() {
                   onChange={(event) => setReconciliationDraft((current) => ({ ...current, openingBalance: event.target.value }))}
                 />
               </Field>
-              <Field label="Statement closing balance">
+              <Field label="Statement closing balance" hint={accountMap[Number(reconciliationDraft.accountId)]?.trackingType === 'credit' ? 'Enter an amount owed as a negative balance.' : undefined}>
                 <input
                   type="number"
                   step="0.01"
@@ -4596,6 +4688,7 @@ export default function App() {
               >
                 Profile
               </button>
+              <button type="button" className={`soft-button${settingsTab === 'budget' ? ' active' : ''}`} onClick={() => setSettingsTab('budget')}>Budget</button>
               <button
                 type="button"
                 className={`soft-button${settingsTab === 'households' ? ' active' : ''}`}
@@ -4633,6 +4726,27 @@ export default function App() {
             {settingsMessage.message ? (
               <div className={`banner ${settingsMessage.type === 'error' ? 'error' : 'success'}`}>
                 {settingsMessage.message}
+              </div>
+            ) : null}
+
+            {settingsTab === 'budget' ? (
+              <div className="settings-section">
+                <h3>Budget method</h3>
+                <p className="budget-help">Choose how category balances behave month to month. Tracking shows each month independently. Envelope carries unspent category balances forward, following Actual Budget’s envelope model.</p>
+                <Field label="Budgeting method">
+                  <select value={data.budgetPreferences?.mode || 'tracking'} disabled={budgetBankBusy} onChange={(event) => saveBudgetMode(event.target.value)}>
+                    <option value="tracking">Tracking budget (default)</option>
+                    <option value="envelope">Envelope budget</option>
+                  </select>
+                </Field>
+                <Field label="Months displayed on desktop">
+                  <select value={budgetVisibleMonths} onChange={(event) => setBudgetVisibleMonths(Number(event.target.value))}>{Array.from({ length: 6 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select>
+                </Field>
+                <Field label="Opening month"><select value={budgetStartMode} onChange={(event) => setBudgetStartMode(event.target.value)}><option value="remember">Last selected month</option><option value="current">Current month</option></select></Field>
+                <p className="field-hint">Month count and opening month are saved on this device. Phones show one month at a time.</p>
+                <label className="budget-settings-check"><input type="checkbox" checked={showHiddenBudgetItems} onChange={(event) => setShowHiddenBudgetItems(event.target.checked)} /> Show hidden groups and categories</label>
+                <label className="budget-settings-check"><input type="checkbox" checked={budgetSummariesCollapsed} onChange={(event) => setBudgetSummariesCollapsed(event.target.checked)} /> Collapse month summaries</label>
+                <div className="form-actions"><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups([])}>Expand all groups</button><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups(budgetGroupOrder)}>Collapse all groups</button></div>
               </div>
             ) : null}
 

@@ -35,6 +35,16 @@ import {
   createBudget,
   updateBudget,
   deleteBudget,
+  getBudgetPreferences,
+  saveBudgetPreferences,
+  editBudgetStructure,
+  listSimplefinConnections,
+  saveSimplefinConnection,
+  updateSimplefinConnection,
+  deleteSimplefinConnection,
+  listBankSyncItems,
+  upsertBankSyncItem,
+  resolveBankSyncItem,
   listReconciliations,
   getReconciliationById,
   createReconciliation,
@@ -87,6 +97,8 @@ import {
   saveLegacyLoanState,
 } from './db.js';
 import { accountColorPalette, defaultAdminSettings } from './defaultState.js';
+import { plaidConfig, ensurePlaidConfigured, plaidRequest, encryptPlaidToken, decryptPlaidToken, readPlaidUpdates } from './plaidClient.js';
+import { listPlaidConnections, getPlaidConnection, listPlaidItems, createPlaidConnection, updatePlaidConnection, updatePlaidMappings, applyPlaidUpdates, resolvePlaidItem } from './plaidStore.js';
 import {
   defaultAdminSettings as legacyLoanAdminDefaults,
   defaultState as legacyLoanDefaultState,
@@ -257,7 +269,7 @@ function normalizeAccountType(value) {
 
 function normalizeTrackingType(value) {
   const type = normalizeText(value, 'cash').toLowerCase();
-  assert(['cash', 'loan'].includes(type), 'Tracking type must be cash or loan.');
+  assert(['cash', 'credit', 'loan'].includes(type), 'Tracking type must be cash, credit, or loan.');
   return type;
 }
 
@@ -409,6 +421,13 @@ function sanitizeHousehold(household, access = null) {
     canManage: !!access?.canManage,
     isAdminSupport: !!access?.isAdmin,
   };
+}
+
+function sanitizeSimplefinConnection(connection) {
+  const safeConnection = { ...connection };
+  delete safeConnection.accessUrl;
+  delete safeConnection.accessUrlEncrypted;
+  return safeConnection;
 }
 
 function sanitizeHouseholdMember(member) {
@@ -869,7 +888,13 @@ function ensureAccountExists(id, label, householdId) {
 
 function ensureCashAccountExists(id, label, householdId) {
   const account = ensureAccountExists(id, label, householdId);
-  assert(account.trackingType !== 'loan', `${label} must be a cash account.`);
+  assert((account.trackingType || 'cash') === 'cash', `${label} must be a cash account.`);
+  return account;
+}
+
+function ensureLedgerAccountExists(id, label, householdId) {
+  const account = ensureAccountExists(id, label, householdId);
+  assert(account.trackingType !== 'loan', `${label} must be a cash or credit-card account.`);
   return account;
 }
 
@@ -918,6 +943,7 @@ function getTodayDateKey() {
 
 function normalizeAccountPayload(body, existing = null) {
   const trackingType = normalizeTrackingType(body?.trackingType ?? existing?.trackingType ?? 'cash');
+  if (existing) assert(trackingType === (existing.trackingType || 'cash'), 'An existing account cannot be converted to a different account type.');
   const accountType = normalizeAccountType(
     body?.accountType
     ?? existing?.accountType
@@ -935,6 +961,15 @@ function normalizeAccountPayload(body, existing = null) {
   const loanDetails = trackingType === 'loan'
     ? normalizeLoanDetailsPayload(body?.loanDetails, existing?.loanDetails)
     : null;
+  const creditInput = body?.creditDetails ?? existing?.creditDetails ?? {};
+  const creditDetails = trackingType === 'credit' ? {
+    statementDay: normalizeInteger(creditInput.statementDay, 'Statement closing day', { min: 1, max: 31 }),
+    dueDay: normalizeInteger(creditInput.dueDay, 'Payment due day', { min: 1, max: 31 }),
+    paymentAccountId: normalizeInteger(creditInput.paymentAccountId, 'Payment account', { min: 1, nullable: true }),
+    minimumEstimate: normalizePositiveMoney(creditInput.minimumEstimate ?? 0, 'Payment estimate'),
+    weekendAdjustment: ['none', 'previous', 'next'].includes(creditInput.weekendAdjustment) ? creditInput.weekendAdjustment : 'none',
+  } : null;
+  if (trackingType === 'credit') assert(openingBalance <= 0, 'Credit-card opening balance must be zero or negative.');
   return {
     name: normalizeRequiredText(body?.name ?? existing?.name, 'Account name'),
     institution: normalizeText(body?.institution ?? existing?.institution),
@@ -949,18 +984,22 @@ function normalizeAccountPayload(body, existing = null) {
     warningBalance,
     minimumBalance,
     loanDetails,
+    creditDetails,
   };
 }
 
 function normalizeTransactionPayload(body, householdId, existing = null) {
   const direction = normalizeDirection(body?.direction ?? existing?.direction);
   const accountId = normalizeInteger(body?.accountId ?? existing?.accountId, 'Account', { min: 1 });
-  ensureCashAccountExists(accountId, 'Account', householdId);
+  const account = ensureLedgerAccountExists(accountId, 'Account', householdId);
+  const transactionDate = normalizeDate(body?.date ?? existing?.date, 'Transaction date');
+  if (account.trackingType === 'credit') assert(transactionDate >= account.openingBalanceDate, 'Credit-card transactions must be on or after the card opening balance date.');
   const status = normalizeStatus(body?.status ?? existing?.status ?? 'actual');
   let toAccountId = normalizeInteger(body?.toAccountId ?? existing?.toAccountId, 'Destination account', { min: 1, nullable: true });
   if (direction === 'transfer') {
     assert(toAccountId, 'Destination account is required for a transfer.');
-    ensureCashAccountExists(toAccountId, 'Destination account', householdId);
+    const destination = ensureLedgerAccountExists(toAccountId, 'Destination account', householdId);
+    if (destination.trackingType === 'credit') assert(transactionDate >= destination.openingBalanceDate, 'Credit-card payments must be on or after the card opening balance date.');
     assert(toAccountId !== accountId, 'Transfer destination must be different from the source account.');
   } else {
     toAccountId = null;
@@ -970,7 +1009,7 @@ function normalizeTransactionPayload(body, householdId, existing = null) {
     assert(getRecurringRuleById(db, recurringRuleId, householdId), 'Recurring rule was not found.');
   }
   return {
-    date: normalizeDate(body?.date ?? existing?.date, 'Transaction date'),
+    date: transactionDate,
     title: normalizeRequiredText(body?.title ?? existing?.title, 'Transaction title'),
     amount: normalizePositiveMoney(body?.amount ?? existing?.amount, 'Amount'),
     direction,
@@ -985,23 +1024,29 @@ function normalizeTransactionPayload(body, householdId, existing = null) {
     reconciliationId: status === 'cleared'
       ? normalizeInteger(body?.reconciliationId ?? existing?.reconciliationId, 'Reconciliation', { min: 1, nullable: true })
       : null,
+    bankExternalId: normalizeText(body?.bankExternalId ?? existing?.bankExternalId),
+    bankConnectionId: normalizeInteger(body?.bankConnectionId ?? existing?.bankConnectionId, 'Bank connection', { min: 1, nullable: true }),
   };
 }
 
 function normalizeRecurringRulePayload(body, householdId, existing = null) {
   const direction = normalizeDirection(body?.direction ?? existing?.direction);
   const accountId = normalizeInteger(body?.accountId ?? existing?.accountId, 'Source account', { min: 1 });
-  ensureCashAccountExists(accountId, 'Source account', householdId);
+  ensureLedgerAccountExists(accountId, 'Source account', householdId);
   let toAccountId = normalizeInteger(body?.toAccountId ?? existing?.toAccountId, 'Destination account', { min: 1, nullable: true });
   if (direction === 'transfer') {
     assert(toAccountId, 'Destination account is required for a transfer rule.');
-    ensureCashAccountExists(toAccountId, 'Destination account', householdId);
+    ensureLedgerAccountExists(toAccountId, 'Destination account', householdId);
     assert(toAccountId !== accountId, 'Transfer destination must be different from the source account.');
   } else {
     toAccountId = null;
   }
   const frequencyUnit = normalizeFrequencyUnit(body?.frequencyUnit ?? existing?.frequencyUnit);
   const startsOn = normalizeDate(body?.startsOn ?? existing?.startsOn, 'Rule start date');
+  for (const id of [accountId, toAccountId].filter(Boolean)) {
+    const account = getAccountById(db, id, householdId);
+    if (account?.trackingType === 'credit') assert(startsOn >= account.openingBalanceDate, 'Recurring card activity must start on or after the card opening balance date.');
+  }
   const endsOn = normalizeOptionalDate(body?.endsOn ?? existing?.endsOn);
   if (endsOn) {
     assert(endsOn >= startsOn, 'Rule end date must be on or after the start date.');
@@ -1041,6 +1086,7 @@ function normalizeRecurringOverridePayload(body, householdId, existing = null) {
   assert(rule, 'Recurring rule was not found.');
   const action = normalizeRequiredText(body?.action ?? existing?.action, 'Override action').toLowerCase();
   assert(['skip', 'modify'].includes(action), 'Override action must be skip or modify.');
+  const occurrenceDate = normalizeDate(body?.occurrenceDate ?? existing?.occurrenceDate, 'Occurrence date');
   let amount = null;
   let title = null;
   let accountId = null;
@@ -1052,19 +1098,23 @@ function normalizeRecurringOverridePayload(body, householdId, existing = null) {
     amount = normalizePositiveMoney(body?.amount ?? existing?.amount ?? rule.amount, 'Override amount');
     title = normalizeRequiredText(body?.title ?? existing?.title ?? rule.title, 'Override title');
     accountId = normalizeInteger(body?.accountId ?? existing?.accountId ?? rule.accountId, 'Override account', { min: 1 });
-    ensureCashAccountExists(accountId, 'Override account', householdId);
+    ensureLedgerAccountExists(accountId, 'Override account', householdId);
     if (rule.direction === 'transfer') {
       toAccountId = normalizeInteger(body?.toAccountId ?? existing?.toAccountId ?? rule.toAccountId, 'Override destination account', { min: 1 });
-      ensureCashAccountExists(toAccountId, 'Override destination account', householdId);
+      ensureLedgerAccountExists(toAccountId, 'Override destination account', householdId);
       assert(toAccountId !== accountId, 'Override transfer destination must be different from the source account.');
     }
     category = normalizeText(body?.category ?? existing?.category ?? rule.category);
     notes = normalizeText(body?.notes ?? existing?.notes ?? rule.notes);
     status = normalizeStatus(body?.status ?? existing?.status ?? 'projected');
+    for (const id of [accountId, toAccountId].filter(Boolean)) {
+      const account = getAccountById(db, id, householdId);
+      if (account?.trackingType === 'credit') assert(occurrenceDate >= account.openingBalanceDate, 'Card occurrences must be on or after the card opening balance date.');
+    }
   }
   return {
     ruleId,
-    occurrenceDate: normalizeDate(body?.occurrenceDate ?? existing?.occurrenceDate, 'Occurrence date'),
+    occurrenceDate,
     action,
     amount,
     title,
@@ -1088,12 +1138,15 @@ function normalizeBudgetPayload(body, existing = null) {
     mode: normalizeBudgetMode(body?.mode ?? existing?.mode ?? 'limit'),
     amount: normalizePositiveMoney(body?.amount ?? existing?.amount, 'Budget amount'),
     notes: normalizeText(body?.notes ?? existing?.notes),
+    group: normalizeText(body?.group ?? existing?.group ?? 'Other', 'Other'),
+    explicitGroup: normalizeBoolean(body?.explicitGroup ?? existing?.explicitGroup, false),
+    carryover: normalizeBoolean(body?.carryover ?? existing?.carryover, false),
   };
 }
 
 function normalizeReconciliationPayload(body, householdId, existing = null) {
   const accountId = normalizeInteger(body?.accountId ?? existing?.accountId, 'Reconciliation account', { min: 1 });
-  ensureCashAccountExists(accountId, 'Reconciliation account', householdId);
+  ensureLedgerAccountExists(accountId, 'Reconciliation account', householdId);
   const transactionSource = body?.transactionIds ?? existing?.transactionIds;
   const transactionIds = Array.isArray(transactionSource)
     ? [...new Set(transactionSource.map((value) => normalizeInteger(value, 'Transaction id', { min: 1 })))]
@@ -1186,6 +1239,9 @@ function buildBootstrapPayload(user) {
     recurringRules: listRecurringRules(db, activeHouseholdId),
     recurringOverrides: listRecurringOverrides(db, activeHouseholdId),
     budgets: listBudgets(db, activeHouseholdId),
+    budgetPreferences: activeHouseholdId ? getBudgetPreferences(db, activeHouseholdId) : { mode: 'tracking', groups: [] },
+    bankConnections: activeHouseholdId ? listSimplefinConnections(db, activeHouseholdId).map(sanitizeSimplefinConnection) : [],
+    bankSyncItems: activeHouseholdId ? listBankSyncItems(db, activeHouseholdId) : [],
     reconciliations: listReconciliations(db, activeHouseholdId),
     loanPayments: listLoanPayments(db, activeHouseholdId),
     loanDraws: listLoanDraws(db, activeHouseholdId),
@@ -1700,6 +1756,7 @@ app.get('/api/accounts', requireAuth, requireActiveHousehold, (req, res) => {
 app.post('/api/accounts', requireAuth, requireHouseholdWriteAccess, (req, res) => {
   try {
     const account = normalizeAccountPayload(req.body);
+    if (account.creditDetails?.paymentAccountId) ensureCashAccountExists(account.creditDetails.paymentAccountId, 'Payment account', req.activeHouseholdAccess.household.id);
     res.status(201).json({
       account: createAccount(db, {
         ...account,
@@ -1720,6 +1777,10 @@ app.put('/api/accounts/:id', requireAuth, requireHouseholdWriteAccess, (req, res
       return res.status(404).json({ error: 'Account not found.' });
     }
     const account = normalizeAccountPayload(req.body, existing);
+    if (account.creditDetails?.paymentAccountId) ensureCashAccountExists(account.creditDetails.paymentAccountId, 'Payment account', householdId);
+    if (account.trackingType === 'credit') assert(!listTransactions(db, householdId).some((item) => (item.accountId === id || item.toAccountId === id) && item.date < account.openingBalanceDate), 'Opening date cannot be after an existing card transaction.');
+    if (account.trackingType === 'credit') assert(!listRecurringRules(db, householdId).some((item) => (item.accountId === id || item.toAccountId === id) && item.startsOn < account.openingBalanceDate), 'Opening date cannot be after an existing card recurring rule.');
+    if (account.trackingType === 'credit') assert(!listRecurringOverrides(db, householdId).some((item) => (item.accountId === id || item.toAccountId === id) && item.occurrenceDate < account.openingBalanceDate), 'Opening date cannot be after an existing card occurrence.');
     res.json({ account: updateAccount(db, id, account) });
   } catch (error) {
     sendError(res, error);
@@ -1735,7 +1796,7 @@ app.delete('/api/accounts/:id', requireAuth, requireHouseholdWriteAccess, (req, 
       return res.status(404).json({ error: 'Account not found.' });
     }
     const usage = getAccountUsage(db, id, householdId);
-    if (usage.transactions || usage.recurringRules || usage.recurringOverrides || usage.reconciliations || usage.loanPayments || usage.loanDraws) {
+    if (usage.transactions || usage.recurringRules || usage.recurringOverrides || usage.reconciliations || usage.loanPayments || usage.loanDraws || usage.creditPaymentAccounts) {
       return res.status(409).json({
         error: 'This account is already referenced. Archive it instead of deleting it.',
       });
@@ -1800,6 +1861,363 @@ app.delete('/api/transactions/:id', requireAuth, requireHouseholdWriteAccess, (r
   } catch (error) {
     sendError(res, error);
   }
+});
+
+function parseSimplefinAccessUrl(raw) {
+  const accessUrl = new URL(String(raw || ''));
+  assert(accessUrl.protocol === 'https:' && /(^|\.)simplefin\.org$/i.test(accessUrl.hostname), 'SimpleFIN returned an unsupported access URL.');
+  assert(accessUrl.username && accessUrl.password, 'SimpleFIN access URL is missing credentials.');
+  return accessUrl;
+}
+
+function encryptBankSecret(value) {
+  const key = crypto.createHash('sha256').update(JWT_SECRET || FALLBACK_JWT_SECRET).digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(String(value), 'utf8'), cipher.final()]);
+  return `${iv.toString('base64')}.${cipher.getAuthTag().toString('base64')}.${encrypted.toString('base64')}`;
+}
+
+function decryptBankSecret(value) {
+  const [ivText, tagText, encryptedText] = String(value || '').split('.');
+  assert(ivText && tagText && encryptedText, 'Bank connection credentials are unavailable. Reconnect SimpleFIN.');
+  const key = crypto.createHash('sha256').update(JWT_SECRET || FALLBACK_JWT_SECRET).digest();
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivText, 'base64'));
+  decipher.setAuthTag(Buffer.from(tagText, 'base64'));
+  return Buffer.concat([decipher.update(Buffer.from(encryptedText, 'base64')), decipher.final()]).toString('utf8');
+}
+
+async function simplefinAccounts(accessUrl) {
+  const parsed = parseSimplefinAccessUrl(accessUrl);
+  const username = decodeURIComponent(parsed.username);
+  const password = decodeURIComponent(parsed.password);
+  parsed.username = '';
+  parsed.password = '';
+  parsed.pathname = `${parsed.pathname.replace(/\/$/, '')}/accounts`;
+  const response = await fetch(parsed, {
+    headers: { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}` },
+    redirect: 'error',
+  });
+  if (!response.ok) throw new Error(response.status === 403
+    ? 'SimpleFIN could not authenticate this connection. Reconnect it with a fresh setup token.'
+    : `SimpleFIN request failed (${response.status}).`);
+  const payload = await response.json();
+  if (!Array.isArray(payload.accounts)) throw new Error('SimpleFIN returned an invalid accounts response.');
+  if (payload.accounts.length === 0 && payload.errlist?.length) {
+    throw new Error('SimpleFIN could not retrieve accounts. Check the institution connection in SimpleFIN Bridge.');
+  }
+  return payload;
+}
+
+function businessDayDistance(left, right) {
+  const start = new Date(`${left}T00:00:00Z`);
+  const end = new Date(`${right}T00:00:00Z`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return Infinity;
+  const direction = start <= end ? 1 : -1;
+  let distance = 0;
+  for (let day = new Date(start); day.getTime() !== end.getTime(); day.setUTCDate(day.getUTCDate() + direction)) {
+    if (day.getUTCDay() !== 0 && day.getUTCDay() !== 6) distance += 1;
+    if (distance > 3) return distance;
+  }
+  return distance;
+}
+
+app.get('/api/budget/preferences', requireAuth, requireActiveHousehold, (req, res) => {
+  res.json({ preferences: getBudgetPreferences(db, req.activeHouseholdAccess.household.id) });
+});
+
+app.put('/api/budget/preferences', requireAuth, requireHouseholdWriteAccess, (req, res) => {
+  try {
+    const mode = req.body?.mode === 'envelope' ? 'envelope' : 'tracking';
+    const groups = Array.isArray(req.body?.groups)
+      ? [...new Set(req.body.groups.map((group) => String(group || '').trim()).filter(Boolean))].slice(0, 100)
+      : [];
+    const current = getBudgetPreferences(db, req.activeHouseholdAccess.household.id);
+    const list = (key) => Array.isArray(req.body?.[key])
+      ? [...new Set(req.body[key].map((value) => String(value || '').trim()).filter(Boolean))].slice(0, 1000)
+      : (current[key] || []);
+    const preferences = saveBudgetPreferences(db, req.activeHouseholdAccess.household.id, { mode, groups, hiddenGroups: list('hiddenGroups'), hiddenCategories: list('hiddenCategories'), categoryOrder: list('categoryOrder') });
+    res.json({ preferences });
+  } catch (error) { sendError(res, error); }
+});
+
+app.post('/api/budget/structure', requireAuth, requireHouseholdWriteAccess, (req, res) => {
+  try {
+    const kind = req.body?.kind;
+    const action = req.body?.action;
+    assert(['group', 'category'].includes(kind) && ['rename', 'delete'].includes(action), 'Invalid budget operation.');
+    const name = normalizeRequiredText(req.body?.name, 'Name');
+    const newName = action === 'rename' ? normalizeRequiredText(req.body?.newName, 'New name') : '';
+    assert(name.length <= 120 && newName.length <= 120, 'Name is too long.');
+    const direction = kind === 'category' ? normalizeBudgetDirection(req.body?.direction) : 'expense';
+    assert(!(kind === 'group' && ['income', 'other'].includes(name.toLowerCase()) && action === 'delete'), 'This group cannot be deleted.');
+    const categories = kind === 'group' && Array.isArray(req.body?.categories) ? req.body.categories.map((item) => normalizeRequiredText(item, 'Category')).slice(0, 1000) : [];
+    const householdId = req.activeHouseholdAccess.household.id;
+    editBudgetStructure(db, householdId, { kind, action, name, newName, direction, categories });
+    res.json({ budgets: listBudgets(db, householdId), preferences: getBudgetPreferences(db, householdId) });
+  } catch (error) { sendError(res, error); }
+});
+
+const plaidSyncsInProgress = new Set();
+function plaidSafety(config) {
+  const livePath = path.resolve(__dirname, '..', 'data', 'budget-app.json').toLowerCase();
+  const configuredPath = path.resolve(DB_PATH).toLowerCase();
+  const sandboxIsolated = process.env.PLAID_SANDBOX_ISOLATED === 'true' && configuredPath !== livePath;
+  return { configured: Boolean(config.clientId && config.secret && config.key.length >= 32), environment: config.environment, sandboxIsolated, enabled: config.environment === 'sandbox' ? sandboxIsolated : process.env.PLAID_PRODUCTION_ENABLED === 'true' };
+}
+function plaidForRequest() {
+  const config = plaidConfig();
+  ensurePlaidConfigured(config);
+  assert(plaidSafety(config).enabled, config.environment === 'sandbox' ? 'Sandbox imports require an isolated database and PLAID_SANDBOX_ISOLATED=true.' : 'Plaid Production is disabled on this server.');
+  return config;
+}
+function plaidAccounts(accounts) {
+  return (accounts || []).filter((account) => account.type === 'depository' || account.type === 'credit').map((account) => ({ id: account.account_id, name: account.name || 'Account', mask: account.mask || '', type: account.type, subtype: account.subtype || '' }));
+}
+app.get('/api/bank/plaid', requireAuth, requireActiveHousehold, (req, res) => {
+  try {
+    const config = plaidConfig();
+    const householdId = req.activeHouseholdAccess.household.id;
+    res.json({ ...plaidSafety(config), connections: listPlaidConnections(db, householdId, config.environment), items: listPlaidItems(db, householdId, config.environment) });
+  } catch (error) { sendError(res, error); }
+});
+app.post('/api/bank/plaid/link-token', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  try {
+    const config = plaidForRequest();
+    const payload = { user: { client_user_id: `cashmap-${req.activeHouseholdAccess.household.id}-${req.user.id}` }, client_name: 'CashMap', products: ['transactions'], country_codes: ['US'], language: 'en' };
+    if (config.redirectUri) payload.redirect_uri = config.redirectUri;
+    const result = await plaidRequest(config, '/link/token/create', payload);
+    res.json({ linkToken: result.link_token, expiration: result.expiration, environment: config.environment });
+  } catch (error) { sendError(res, error); }
+});
+app.post('/api/bank/plaid/exchange', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  try {
+    const config = plaidForRequest();
+    const token = String(req.body?.publicToken || '');
+    assert(token.startsWith(`public-${config.environment}-`) && token.length < 512, 'The Link token does not match this Plaid environment.');
+    const result = await plaidRequest(config, '/item/public_token/exchange', { public_token: token });
+    const householdId = req.activeHouseholdAccess.household.id;
+    const connection = createPlaidConnection(db, { householdId, environment: config.environment, itemId: result.item_id, accessTokenEncrypted: encryptPlaidToken(result.access_token, config), name: normalizeText(req.body?.name, 'Plaid connection').slice(0, 120), accounts: [] });
+    try {
+      const response = await plaidRequest(config, '/accounts/get', { access_token: result.access_token });
+      updatePlaidConnection(db, householdId, connection.id, { accounts: plaidAccounts(response.accounts) });
+    } catch { /* The encrypted Item remains saved and can be refreshed later. */ }
+    res.status(201).json({ connectionId: connection.id });
+  } catch (error) { sendError(res, error); }
+});
+app.post('/api/bank/plaid/:id/accounts', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  try {
+    const config = plaidForRequest(); const householdId = req.activeHouseholdAccess.household.id;
+    const connection = getPlaidConnection(db, householdId, req.params.id);
+    assert(connection.environment === config.environment && !connection.disconnected, 'This connection belongs to another environment or is disconnected.');
+    const result = await plaidRequest(config, '/accounts/get', { access_token: decryptPlaidToken(connection.accessTokenEncrypted, config) });
+    updatePlaidConnection(db, householdId, connection.id, { accounts: plaidAccounts(result.accounts) });
+    res.json({ ok: true });
+  } catch (error) { sendError(res, error); }
+});
+app.put('/api/bank/plaid/:id/mappings', requireAuth, requireHouseholdWriteAccess, (req, res) => {
+  try {
+    const config = plaidForRequest(); const householdId = req.activeHouseholdAccess.household.id;
+    const connection = getPlaidConnection(db, householdId, req.params.id);
+    assert(connection.environment === config.environment && !connection.disconnected, 'This connection belongs to another environment or is disconnected.');
+    const mappings = {};
+    for (const [key, value] of Object.entries(req.body?.mappings || {})) if (value) mappings[key] = normalizeInteger(value, 'Account', { min: 1 });
+    res.json(updatePlaidMappings(db, householdId, connection.id, mappings));
+  } catch (error) { sendError(res, error); }
+});
+app.post('/api/bank/plaid/:id/sync', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  let lockKey;
+  let acquired = false;
+  try {
+    const config = plaidForRequest(); const householdId = req.activeHouseholdAccess.household.id;
+    const connection = getPlaidConnection(db, householdId, req.params.id);
+    assert(connection.environment === config.environment && !connection.disconnected, 'This connection belongs to another environment or is disconnected.');
+    lockKey = `${householdId}:${connection.id}`;
+    assert(!plaidSyncsInProgress.has(lockKey), 'A sync is already running.'); plaidSyncsInProgress.add(lockKey); acquired = true;
+    const updates = await readPlaidUpdates(config, decryptPlaidToken(connection.accessTokenEncrypted, config), connection.cursor);
+    res.json(applyPlaidUpdates(db, householdId, connection.id, connection.cursor, updates));
+  } catch (error) { sendError(res, error); }
+  finally { if (acquired) plaidSyncsInProgress.delete(lockKey); }
+});
+app.post('/api/bank/plaid/:id/review/:itemId', requireAuth, requireHouseholdWriteAccess, (req, res) => {
+  try {
+    const config = plaidForRequest(); const householdId = req.activeHouseholdAccess.household.id;
+    const connection = getPlaidConnection(db, householdId, req.params.id);
+    assert(connection.environment === config.environment && !connection.disconnected, 'This connection belongs to another environment or is disconnected.');
+    res.json(resolvePlaidItem(db, householdId, connection.id, req.params.itemId, req.body?.action, req.body));
+  } catch (error) { sendError(res, error); }
+});
+app.post('/api/bank/plaid/:id/disconnect', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  try {
+    const config = plaidForRequest(); const householdId = req.activeHouseholdAccess.household.id;
+    const connection = getPlaidConnection(db, householdId, req.params.id);
+    assert(connection.environment === config.environment && !connection.disconnected, 'This connection belongs to another environment or is disconnected.');
+    await plaidRequest(config, '/item/remove', { access_token: decryptPlaidToken(connection.accessTokenEncrypted, config) });
+    updatePlaidConnection(db, householdId, connection.id, { disconnected: true, accessTokenEncrypted: '' });
+    res.json({ ok: true });
+  } catch (error) { sendError(res, error); }
+});
+
+app.get('/api/bank/simplefin', requireAuth, requireActiveHousehold, (req, res) => {
+  const householdId = req.activeHouseholdAccess.household.id;
+  res.json({
+    connections: listSimplefinConnections(db, householdId).map(sanitizeSimplefinConnection),
+    reviewItems: listBankSyncItems(db, householdId),
+  });
+});
+
+app.post('/api/bank/simplefin/connect', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  try {
+    const token = String(req.body?.setupToken || '').trim();
+    assert(token.length > 0 && token.length < 2048, 'Paste a valid SimpleFIN setup token.');
+    let claimUrl;
+    try { claimUrl = new URL(Buffer.from(token, 'base64').toString('utf8')); }
+    catch { throw new Error('The SimpleFIN setup token is not valid base64 URL data.'); }
+    assert(claimUrl.protocol === 'https:' && /(^|\.)simplefin\.org$/i.test(claimUrl.hostname), 'SimpleFIN setup token must point to an HTTPS SimpleFIN server.');
+    const response = await fetch(claimUrl, { method: 'POST', redirect: 'error' });
+    if (!response.ok) throw new Error(response.status === 403
+      ? 'SimpleFIN rejected this setup token. It may have expired or already been claimed; create a new token in SimpleFIN Bridge.'
+      : `SimpleFIN setup claim failed (${response.status}).`);
+    const accessUrl = (await response.text()).trim();
+    const { accounts, connections = [] } = await simplefinAccounts(accessUrl);
+    const connection = saveSimplefinConnection(db, {
+      householdId: req.activeHouseholdAccess.household.id,
+      accessUrlEncrypted: encryptBankSecret(accessUrl),
+      name: normalizeText(req.body?.name, 'SimpleFIN connection'),
+      mappings: {},
+      accounts: accounts.map((account) => ({
+        id: `${account.conn_id}:${account.id}`,
+        name: normalizeText(account.name, 'Bank account'),
+        institution: normalizeText(connections.find((connectionItem) => connectionItem.conn_id === account.conn_id)?.name || account.conn_name || ''),
+        currency: account.currency || 'USD',
+      })),
+      lastSyncedAt: null,
+      lastSyncError: null,
+    });
+    res.status(201).json({ connection: sanitizeSimplefinConnection(connection) });
+  } catch (error) { sendError(res, error); }
+});
+
+app.put('/api/bank/simplefin/:id/mappings', requireAuth, requireHouseholdWriteAccess, (req, res) => {
+  try {
+    const id = normalizeInteger(req.params.id, 'Connection id', { min: 1 });
+    const connection = listSimplefinConnections(db, req.activeHouseholdAccess.household.id).find((item) => item.id === id);
+    assert(connection, 'Bank connection was not found.');
+    const mappings = {};
+    Object.entries(req.body?.mappings || {}).forEach(([externalAccountId, accountId]) => {
+      if (!accountId) return;
+      const numericId = normalizeInteger(accountId, 'Cash account', { min: 1 });
+      ensureCashAccountExists(numericId, 'Cash account', req.activeHouseholdAccess.household.id);
+      if (connection.accounts.some((account) => account.id === externalAccountId)) mappings[externalAccountId] = numericId;
+    });
+    const updated = updateSimplefinConnection(db, id, { mappings });
+    res.json({ connection: sanitizeSimplefinConnection(updated) });
+  } catch (error) { sendError(res, error); }
+});
+
+app.post('/api/bank/simplefin/:id/sync', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  const householdId = req.activeHouseholdAccess.household.id;
+  try {
+    const id = normalizeInteger(req.params.id, 'Connection id', { min: 1 });
+    const connection = listSimplefinConnections(db, householdId).find((item) => item.id === id);
+    assert(connection, 'Bank connection was not found.');
+    const { accounts } = await simplefinAccounts(decryptBankSecret(connection.accessUrlEncrypted));
+    let cleared = 0;
+    let queued = 0;
+    let ignored = 0;
+    for (const bankAccount of accounts) {
+      const externalAccountId = `${bankAccount.conn_id}:${bankAccount.id}`;
+      const accountId = connection.mappings?.[externalAccountId];
+      if (!accountId) { ignored += (bankAccount.transactions || []).length; continue; }
+      const postedDate = (entry) => {
+        const timestamp = Number(entry.posted);
+        if (entry.posted != null && Number.isFinite(timestamp)) {
+          const date = new Date(timestamp * 1000);
+          return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : '';
+        }
+        return String(entry.transacted_at || '').slice(0, 10);
+      };
+      for (const imported of bankAccount.transactions || []) {
+        const importedId = String(imported.id || '').trim();
+        const externalId = `${externalAccountId}/${importedId}`;
+        const externalDate = postedDate(imported);
+        const signedAmount = Number(imported.amount);
+        if (!importedId || !/^\d{4}-\d{2}-\d{2}$/.test(externalDate) || !Number.isFinite(Date.parse(`${externalDate}T00:00:00Z`)) || !Number.isFinite(signedAmount) || signedAmount === 0) { ignored += 1; continue; }
+        const transactions = listTransactions(db, householdId);
+        const duplicate = transactions.find((entry) => entry.bankExternalId === externalId)
+          || listBankSyncItems(db, householdId).find((entry) => entry.externalId === externalId);
+        if (duplicate) { ignored += 1; continue; }
+        const direction = signedAmount < 0 ? 'expense' : 'income';
+        const amount = Math.abs(signedAmount);
+        const candidates = transactions.filter((entry) => entry.accountId === Number(accountId)
+          && entry.direction === direction && Math.abs(entry.amount - amount) < 0.005
+          && entry.status !== 'cleared' && businessDayDistance(entry.date, externalDate) <= 2);
+        const ambiguousImport = candidates.length === 1 && (bankAccount.transactions || []).filter((other) => {
+          const date = postedDate(other);
+          return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(`${date}T00:00:00Z`))
+            && Math.abs(Number(other.amount) - signedAmount) < 0.005 && businessDayDistance(candidates[0].date, date) <= 2;
+        }).length > 1;
+        const payload = {
+          householdId, connectionId: id, externalId, accountId: Number(accountId), date: externalDate,
+          title: normalizeText(imported.description || imported.payee || 'Bank transaction', 'Bank transaction'),
+          amount, direction, category: normalizeText(imported.category || ''),
+          memo: normalizeText(imported.memo || ''), candidates: candidates.map(({ id: transactionId }) => transactionId),
+          status: candidates.length === 1 && !ambiguousImport ? 'matched' : 'review',
+        };
+        if (payload.status === 'matched') {
+          const match = candidates[0];
+          updateTransaction(db, match.id, { ...match, status: 'cleared', clearedOn: externalDate, bankExternalId: externalId, bankConnectionId: id });
+          upsertBankSyncItem(db, { ...payload, matchedTransactionId: match.id });
+          cleared += 1;
+        } else {
+          upsertBankSyncItem(db, payload); queued += 1;
+        }
+      }
+    }
+    const updated = updateSimplefinConnection(db, id, { lastSyncedAt: new Date().toISOString(), lastSyncError: null });
+    res.json({ cleared, queued, ignored, reviewItems: listBankSyncItems(db, householdId), connection: { id: updated.id, lastSyncedAt: updated.lastSyncedAt } });
+  } catch (error) {
+    const id = Number(req.params.id);
+    const connection = listSimplefinConnections(db, householdId).find((item) => item.id === id);
+    if (connection) updateSimplefinConnection(db, id, { lastSyncError: error.message || 'Sync failed.' });
+    sendError(res, error);
+  }
+});
+
+app.post('/api/bank/simplefin/review/:id/resolve', requireAuth, requireHouseholdWriteAccess, (req, res) => {
+  try {
+    const householdId = req.activeHouseholdAccess.household.id;
+    const id = normalizeInteger(req.params.id, 'Review item id', { min: 1 });
+    const item = resolveBankSyncItem(db, id, householdId);
+    assert(item, 'Bank transaction review item was not found.');
+    assert(item.status === 'review', 'This bank transaction has already been resolved.');
+    const action = req.body?.action;
+    if (action === 'match') {
+      const transaction = getTransactionById(db, req.body?.transactionId, householdId);
+      assert(item.status === 'review' && transaction && transaction.accountId === item.accountId && transaction.status !== 'cleared' && !transaction.bankExternalId, 'Select an uncleared, unlinked transaction from the linked account.');
+      updateTransaction(db, transaction.id, { ...transaction, status: 'cleared', clearedOn: item.date, bankExternalId: item.externalId, bankConnectionId: item.connectionId });
+    } else if (action === 'create') {
+      createTransaction(db, {
+        householdId, date: item.date, title: item.title, amount: item.amount, direction: item.direction,
+        status: 'cleared', accountId: item.accountId, toAccountId: null, category: item.category || '',
+        notes: item.memo || 'Imported from SimpleFIN', recurringRuleId: null, occurrenceKey: '',
+        clearedOn: item.date, reconciliationId: null, bankExternalId: item.externalId, bankConnectionId: item.connectionId,
+      });
+    } else if (action === 'ignore') {
+      upsertBankSyncItem(db, { ...item, status: 'ignored' });
+    } else throw new Error('Choose match, create, or ignore.');
+    if (action !== 'ignore') upsertBankSyncItem(db, { ...item, status: 'matched' });
+    res.json({ reviewItems: listBankSyncItems(db, householdId) });
+  } catch (error) { sendError(res, error); }
+});
+
+app.delete('/api/bank/simplefin/:id', requireAuth, requireHouseholdWriteAccess, (req, res) => {
+  try {
+    const id = normalizeInteger(req.params.id, 'Connection id', { min: 1 });
+    assert(listSimplefinConnections(db, req.activeHouseholdAccess.household.id).some((item) => item.id === id), 'Bank connection was not found.');
+    deleteSimplefinConnection(db, id);
+    res.status(204).end();
+  } catch (error) { sendError(res, error); }
 });
 
 app.get('/api/recurring-rules', requireAuth, requireActiveHousehold, (req, res) => {
@@ -1898,19 +2316,18 @@ app.post('/api/budgets/bulk', requireAuth, requireHouseholdWriteAccess, (req, re
     const budgetScope = (budget) => budget.scope || 'default';
     const householdId = req.activeHouseholdAccess.household.id;
 
+    // Validate the entire batch before writing any record, so a bad later row
+    // cannot leave a partially applied month operation.
+    req.body.budgets.forEach((item) => {
+      const existing = item?.id ? getBudgetById(db, item.id, householdId) : null;
+      normalizeBudgetPayload({ scope: item?.scope ?? 'default', month: item?.month, category: item?.category,
+        direction: item?.direction ?? 'expense', mode: item?.mode ?? 'limit', amount: item?.amount,
+        notes: item?.notes ?? '', group: item?.group, explicitGroup: item?.explicitGroup, carryover: item?.carryover }, existing);
+    });
+
     req.body.budgets.forEach((item) => {
       const existing = item?.id ? getBudgetById(db, item.id, householdId) : null;
       const amount = Number(item?.amount || 0);
-      const shouldPersist = amount > 0;
-
-      if (!shouldPersist) {
-        if (existing) {
-          deleteBudget(db, existing.id);
-          summary.deleted += 1;
-        }
-        return;
-      }
-
       const payload = normalizeBudgetPayload({
         scope: item?.scope ?? 'default',
         month: item?.month,
@@ -1919,6 +2336,9 @@ app.post('/api/budgets/bulk', requireAuth, requireHouseholdWriteAccess, (req, re
         mode: item?.mode ?? 'limit',
         amount,
         notes: item?.notes ?? '',
+        group: item?.group,
+        explicitGroup: item?.explicitGroup,
+        carryover: item?.carryover,
       }, existing);
 
       if (existing) {

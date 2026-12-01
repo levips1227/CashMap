@@ -1,3 +1,5 @@
+import { buildCreditPaymentForecasts } from './creditForecast.js';
+
 const currencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
@@ -291,7 +293,7 @@ function applyEntryToBalances(balances, entry) {
   }
   if (entry.direction === 'transfer') {
     balances[entry.accountId] = roundMoney((balances[entry.accountId] || 0) - entry.amount);
-    balances[entry.toAccountId] = roundMoney((balances[entry.toAccountId] || 0) + entry.amount);
+    balances[entry.toAccountId] = roundMoney((balances[entry.toAccountId] || 0) + (entry.creditPaymentApplied ?? entry.amount));
   }
 }
 
@@ -303,7 +305,7 @@ function buildSnapshot(accounts, balances, date) {
   const point = {
     date,
     label: formatShortDate(date),
-    total: totalBalanceForAccounts(accounts, balances),
+    total: totalBalanceForAccounts(accounts.filter((account) => (account.trackingType || 'cash') === 'cash'), balances),
     balances: {},
   };
   for (const account of accounts) {
@@ -331,22 +333,26 @@ export function buildProjection({
   statusFilter = 'all',
   accountFilter = 'all',
   warningThreshold = 150,
+  todayKey = getTodayKey(),
 }) {
-  const cashAccounts = accounts.filter((account) => (account.trackingType || 'cash') !== 'loan');
-  const accountMap = Object.fromEntries(cashAccounts.map((account) => [account.id, account]));
+  const ledgerAccounts = accounts.filter((account) => (account.trackingType || 'cash') !== 'loan');
+  const cashAccounts = ledgerAccounts.filter((account) => (account.trackingType || 'cash') === 'cash');
+  const accountMap = Object.fromEntries(ledgerAccounts.map((account) => [account.id, account]));
   const manualEntries = transactions.map((transaction) => ({
     ...transaction,
     sourceType: 'manual',
     isGenerated: false,
   }));
   const generatedEntries = expandRecurringRules(recurringRules, recurringOverrides, manualEntries, endDate);
+  const creditPayments = buildCreditPaymentForecasts({ accounts: ledgerAccounts, entries: [...manualEntries, ...generatedEntries], endDate, today: todayKey });
   const ledger = sortEntries([
-    ...buildOpeningEntries(cashAccounts),
+    ...buildOpeningEntries(ledgerAccounts),
     ...manualEntries,
     ...generatedEntries,
+    ...creditPayments,
   ]).filter((entry) => compareDayKeys(entry.date, endDate) <= 0);
 
-  const balances = Object.fromEntries(cashAccounts.map((account) => [account.id, 0]));
+  const balances = Object.fromEntries(ledgerAccounts.map((account) => [account.id, 0]));
   const minBalanceByAccount = {};
   let rangeStartSnapshot = null;
   const snapshotsByDate = new Map();
@@ -369,7 +375,7 @@ export function buildProjection({
     }
 
     if (!rangeStartSnapshot) {
-      rangeStartSnapshot = buildSnapshot(cashAccounts, balances, startDate);
+      rangeStartSnapshot = buildSnapshot(ledgerAccounts, balances, startDate);
       snapshotsByDate.set(startDate, rangeStartSnapshot);
       for (const account of cashAccounts) {
         updateMinBalance(minBalanceByAccount, account.id, startDate, rangeStartSnapshot.balances[account.id] || 0);
@@ -387,7 +393,7 @@ export function buildProjection({
       totalBalanceAfter: totalAfter,
     };
     entriesInRange.push(enrichedEntry);
-    snapshotsByDate.set(entry.date, buildSnapshot(accounts, balances, entry.date));
+    snapshotsByDate.set(entry.date, buildSnapshot(ledgerAccounts, balances, entry.date));
     if (entry.accountId) {
       updateMinBalance(minBalanceByAccount, entry.accountId, entry.date, balances[entry.accountId] || 0);
     }
@@ -397,7 +403,7 @@ export function buildProjection({
   }
 
   if (!rangeStartSnapshot) {
-    rangeStartSnapshot = buildSnapshot(cashAccounts, balances, startDate);
+    rangeStartSnapshot = buildSnapshot(ledgerAccounts, balances, startDate);
     snapshotsByDate.set(startDate, rangeStartSnapshot);
     for (const account of cashAccounts) {
       updateMinBalance(minBalanceByAccount, account.id, startDate, rangeStartSnapshot.balances[account.id] || 0);
@@ -429,16 +435,8 @@ export function buildProjection({
     if (accountFilter === 'all') return true;
     return entry.accountId === accountFilter || entry.toAccountId === accountFilter;
   });
-  const visibleBalances = { ...rangeStartSnapshot.balances };
-  const visibleEntriesWithBalances = sortEntries(visibleEntries).map((entry) => {
-    applyEntryToBalances(visibleBalances, entry);
-    return {
-      ...entry,
-      accountBalanceAfter: entry.accountId ? roundMoney(visibleBalances[entry.accountId] || 0) : null,
-      toAccountBalanceAfter: entry.toAccountId ? roundMoney(visibleBalances[entry.toAccountId] || 0) : null,
-      totalBalanceAfter: totalBalanceForAccounts(cashAccounts, visibleBalances),
-    };
-  });
+  // Balances remain the full ledger balances even when the view is filtered.
+  const visibleEntriesWithBalances = visibleEntries;
 
   const totals = {
     income: 0,
@@ -450,15 +448,25 @@ export function buildProjection({
   };
 
   for (const entry of entriesInRange) {
-    if (entry.direction === 'income') {
+    if (entry.direction === 'income' && (entry.account?.trackingType || 'cash') === 'cash') {
       totals.income += entry.amount;
       if (entry.status === 'projected') totals.projectedIncome += entry.amount;
       if (entry.status === 'actual' || entry.status === 'cleared') totals.actualIncome += entry.amount;
     }
-    if (entry.direction === 'expense') {
+    if (entry.direction === 'expense' && (entry.account?.trackingType || 'cash') === 'cash') {
       totals.expenses += entry.amount;
       if (entry.status === 'projected') totals.projectedExpenses += entry.amount;
       if (entry.status === 'actual' || entry.status === 'cleared') totals.actualExpenses += entry.amount;
+    }
+    if (entry.direction === 'transfer' && (entry.account?.trackingType || 'cash') === 'cash' && entry.toAccount?.trackingType === 'credit') {
+      totals.expenses += entry.amount;
+      if (entry.status === 'projected') totals.projectedExpenses += entry.amount;
+      if (entry.status === 'actual' || entry.status === 'cleared') totals.actualExpenses += entry.amount;
+    }
+    if (entry.direction === 'transfer' && entry.account?.trackingType === 'credit' && (entry.toAccount?.trackingType || 'cash') === 'cash') {
+      totals.income += entry.amount;
+      if (entry.status === 'projected') totals.projectedIncome += entry.amount;
+      if (entry.status === 'actual' || entry.status === 'cleared') totals.actualIncome += entry.amount;
     }
   }
 
@@ -532,6 +540,7 @@ export function buildProjection({
     rangeEndSnapshot: chartSeries.length ? chartSeries[chartSeries.length - 1] : rangeStartSnapshot,
     totals,
     accountSummaries,
+    creditAccountSummaries: ledgerAccounts.filter((account) => account.trackingType === 'credit').map((account) => ({ ...account, startBalance: roundMoney(rangeStartSnapshot.balances[account.id] || 0), endBalance: roundMoney((chartSeries.at(-1)?.balances || {})[account.id] || 0) })),
     warnings,
   };
 }
@@ -558,7 +567,7 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
       category: normalizeCategory(entry.category),
       direction: entry.direction,
     };
-    if (entry.status === 'projected') {
+    if (entry.status !== 'cleared') {
       existing.projectedOnly = roundMoney(existing.projectedOnly + entry.amount);
     } else {
       existing.actual = roundMoney(existing.actual + entry.amount);
@@ -568,16 +577,7 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
   });
 
   const inferBudgetDirection = (budget) => {
-    const categoryKey = normalizeCategoryKey(budget.category);
-    const incomeKey = bucketKeyFor('income', categoryKey);
-    const expenseKey = bucketKeyFor('expense', categoryKey);
     if (budget.direction === 'income') return 'income';
-    if (budget.direction === 'expense' && totalsByBucket.has(incomeKey) && !totalsByBucket.has(expenseKey)) {
-      return 'income';
-    }
-    if (budget.direction === 'expense' && /\b(payroll|salary|wages|interest income|income)\b/i.test(budget.category || '')) {
-      return 'income';
-    }
     return 'expense';
   };
 
@@ -651,6 +651,9 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
       mode,
       amount,
       notes: effectiveBudget?.notes || '',
+      group: effectiveBudget?.group || 'Other',
+      explicitGroup: Boolean(effectiveBudget?.explicitGroup),
+      carryover: Boolean(effectiveBudget?.carryover),
       actual: totals.actual,
       projectedOnly: totals.projectedOnly,
       totalProjected: totals.totalProjected,
@@ -693,6 +696,54 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
     warnings,
     totals,
   };
+}
+
+// Adapted from Actual Budget's tracking/envelope leftover calculations.
+function getBudgetBalanceAtMonth({ budgets, transactions, category, direction, monthKey, mode = 'tracking' }) {
+  if (direction !== 'expense') return 0;
+  const key = String(category || '').trim().toLowerCase();
+  const relevantDates = [
+    ...budgets.filter((item) => String(item.category || '').trim().toLowerCase() === key).map((item) => item.month || String(item.createdAt || '').slice(0, 7)),
+    ...transactions.filter((item) => String(item.category || '').trim().toLowerCase() === key).map((item) => String(item.date || '').slice(0, 7)),
+  ].filter((month) => /^\d{4}-\d{2}$/.test(month) && month <= monthKey).sort();
+  if (!relevantDates.length) return 0;
+  const start = relevantDates[0];
+  const [startYear, startMonth] = start.split('-').map(Number);
+  const [endYear, endMonth] = monthKey.split('-').map(Number);
+  let available = 0;
+  let previousCarryover = false;
+  for (let date = new Date(Date.UTC(startYear, startMonth - 1, 1)); date <= new Date(Date.UTC(endYear, endMonth - 1, 1)); date.setUTCMonth(date.getUTCMonth() + 1)) {
+    const month = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+    const override = budgets.find((item) => item.scope === 'month' && item.month === month && item.direction === direction && String(item.category || '').trim().toLowerCase() === key);
+    const ongoing = budgets.find((item) => (item.scope || 'default') === 'default' && item.direction === direction && String(item.category || '').trim().toLowerCase() === key);
+    const ongoingStart = String(ongoing?.createdAt || '').slice(0, 7);
+    const ongoingIsActive = !ongoingStart || month >= ongoingStart;
+    const budgeted = Number(override?.amount ?? (ongoingIsActive ? ongoing?.amount : 0) ?? 0);
+    const startingBalance = mode === 'envelope' || previousCarryover ? available : 0;
+    const spent = transactions.filter((item) => String(item.date || '').startsWith(month)
+      && String(item.category || '').trim().toLowerCase() === key
+      && item.direction === direction && item.status !== 'void').reduce((sum, item) => sum + Number(item.amount || 0), 0);
+    available = Math.round((startingBalance + budgeted - spent) * 100) / 100;
+    previousCarryover = Boolean(override?.carryover ?? (ongoingIsActive ? ongoing?.carryover : false));
+  }
+  return available;
+}
+
+export function getBudgetCarryover({ budgets, transactions, category, direction, monthKey, mode = 'tracking' }) {
+  const [year, month] = monthKey.split('-').map(Number);
+  const previousMonth = new Date(Date.UTC(year, month - 2, 1));
+  const previousMonthKey = `${previousMonth.getUTCFullYear()}-${String(previousMonth.getUTCMonth() + 1).padStart(2, '0')}`;
+  if (mode !== 'envelope') {
+    const matches = (item) => item.direction === direction && String(item.category || '').trim().toLowerCase() === String(category || '').trim().toLowerCase();
+    const override = budgets.find((item) => matches(item) && item.scope === 'month' && item.month === previousMonthKey);
+    const ongoing = budgets.find((item) => matches(item) && (item.scope || 'default') === 'default');
+    if (!(override?.carryover ?? ongoing?.carryover)) return 0;
+  }
+  return getBudgetBalanceAtMonth({ budgets, transactions, category, direction, monthKey: previousMonthKey, mode });
+}
+
+export function getBudgetEndingBalance({ budgets, transactions, category, direction = 'expense', monthKey, mode = 'tracking' }) {
+  return getBudgetBalanceAtMonth({ budgets, transactions, category, direction, monthKey, mode });
 }
 
 export function describeRecurringRule(rule, accountMap) {

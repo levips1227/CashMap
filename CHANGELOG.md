@@ -1,5 +1,72 @@
 # Changelog
 
+## Credit cards and cash flow
+
+- Added separate credit-card accounts and statement-cycle payment forecasts with a configurable estimate floor and optional weekend adjustment.
+- Kept card purchases in category budgets and cash-to-card payments in cash flow without treating the payment as another category expense.
+- Added All activity, Cash flow, and Credit cards ledger views and account selection. Existing loan records remain separate.
+- Added isolated forecast and API checks; Plaid integration remains a future step.
+
+## Budget label visibility
+
+- Let category and group labels use the available column width and wrap when needed, with hover controls layered over the row and dropdown indicators drawn as arrows.
+
+## Budget interactions and settings
+
+- Added hover-revealed row controls, whole-label drag previews and insertion markers, and made the Income group movable.
+- Added expense totals in the column headers and a filtered transaction list for cleared and projected amounts.
+- Centered month controls and exposed supported budget settings, with per-device month and summary preferences.
+
+## Budget group and category tools
+
+- Strengthened month dividers and added inline category creation from group headers.
+- Added persistent drag-and-drop ordering and move controls, group sorting, rename, hide/show, and deletion safeguards that preserve transaction and recurring history.
+
+## Budget layout refinements
+
+- Put income before expense groups, narrowed the grid when fewer months are displayed, and emphasized the separators between months.
+- Added inline group creation and automatic dismissal for budget menus and transaction-activity popups.
+
+## Compact multi-month budget workspace
+
+- Reworked the budget table and month summaries around Actual Budget's compact layout, with one to six editable desktop months and a single month on phones.
+- Added per-month actions to copy the previous budget, set budgets to zero, or use 3-, 6-, or 12-month averages of cleared activity. Category menus contain group, carry-forward, and notes controls.
+- Moved projection-window controls off the budget page and retained CashMap's projected column and transaction details.
+
+## Budget workspace safety and monthly editing
+
+- Added direct monthly amount editing in both displayed months, including zero overrides; category creation and group/carry-forward changes save without a bulk save of unrelated values.
+- Added activity details for cleared and projected category totals and included generated recurring occurrences in carryover calculations.
+- Corrected tracking and envelope carryover, retained bank import identities for resolved items, prevented reuse of stale sync matches, and made unreadable data stores fail without replacing their contents.
+- Added representative budget calculation checks. Interactive layout and live bank verification remain outstanding.
+
+## Budget mobile layout
+
+- Show only the selected month's summary and budget values on narrow screens; month navigation selects the displayed month.
+- Added a desktop selector for one or two visible budget months.
+
+## Actual Budget migration rehearsal
+
+- Backed up the active CashMap JSON before conversion and verified its SHA-256 matches the source.
+- Detected a later change to household activity timestamps, preserved that current snapshot in a second verified backup, and reran the local conversion proof against it.
+- Added an isolated conversion proof using Actual Budget's official Node API. It checks CashMap accounts, transactions, budget allocations, recurring schedules, transfer pairs, account totals, and an exact archive round trip without replacing the active database.
+- Ran the same conversion against Actual's official sync server in a temporary data directory; both household budgets synced and the Actual web route served successfully.
+- Clarified that CashMap-only records are archived but not yet available through live extension workflows, the Actual UI has not had interactive end-to-end verification, and no cutover has occurred.
+- Documented remaining work: integrate Actual's original React budget UI and core, then migrate and verify CashMap household, loan, override, and bank-sync workflows before cutover.
+
+## Budget tracking workspace
+
+- Reworked the budget interface around Actual Budget's grouped, multi-month table and monthly summary cards, adapted to CashMap's existing ledger and visual theme.
+- Added an adapter that maps CashMap budget records into Actual Budget's category/group model and a dedicated budget-table module for CashMap month data.
+- Added previous/next month navigation, category grouping, and side-by-side current and upcoming month summaries.
+- Added persistent Tracking and Envelope modes in Settings > Budget. Envelope mode carries unspent category balances forward.
+- Added SimpleFIN setup token linking, bank-to-CashMap account mapping, syncing, and a transaction review queue.
+- Automatically clears exact account and amount matches within two business days; review unmatched and ambiguous imports to match, add, or ignore.
+- Encrypts SimpleFIN Access URLs at rest with the server `JWT_SECRET` and keeps them out of API bootstrap responses.
+- Documented the Actual Budget source adaptation and MIT attribution in `THIRD_PARTY_NOTICES.md`.
+- Fixed the budget view render error caused by referencing an unimported React namespace fragment.
+
+
 ## Ledger editing and dark mode contrast
 
 - Edit transaction fields in place on desktop and mobile, with Save and Cancel next to the row actions.

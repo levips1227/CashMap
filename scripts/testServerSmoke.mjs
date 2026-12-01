@@ -45,6 +45,62 @@ try {
   const cookie = login.headers.get('set-cookie');
   assert.ok(cookie);
   assert.equal((await fetch(`${base}/api/auth/me`, { headers: { Cookie: cookie.split(';')[0] } })).status, 200);
+  const headers = { Cookie: cookie.split(';')[0], 'Content-Type': 'application/json' };
+  const createHousehold = await fetch(`${base}/api/households`, { method: 'POST', headers, body: JSON.stringify({ name: 'Disposable test household' }) });
+  assert.equal(createHousehold.status, 201);
+  const putBudgets = async (budgets) => {
+    const result = await fetch(`${base}/api/budgets/bulk`, { method: 'POST', headers, body: JSON.stringify({ budgets }) });
+    assert.equal(result.status, 200, await result.clone().text());
+    return result.json();
+  };
+  const initial = await putBudgets([{ scope: 'default', category: 'Food', direction: 'expense', mode: 'limit', amount: 100, group: 'Living', carryover: true }]);
+  assert.equal(initial.budgets[0].group, 'Living');
+  assert.equal(initial.budgets[0].carryover, true);
+  const next = await putBudgets([{ scope: 'month', month: '2026-02', category: 'Food', direction: 'expense', mode: 'limit', amount: 0, group: 'Living', carryover: true }]);
+  assert.equal(next.budgets.length, 2);
+  assert.equal(next.budgets.find((budget) => budget.scope === 'default').amount, 100);
+  assert.equal(next.budgets.find((budget) => budget.scope === 'month').amount, 0);
+  const invalidBatch = await fetch(`${base}/api/budgets/bulk`, { method: 'POST', headers, body: JSON.stringify({ budgets: [
+    { scope: 'month', month: '2026-03', category: 'Food', direction: 'expense', mode: 'limit', amount: 50 },
+    { scope: 'month', month: 'not-a-month', category: 'Food', direction: 'expense', mode: 'limit', amount: 10 },
+  ] }) });
+  assert.equal(invalidBatch.ok, false);
+  const unchanged = await fetch(`${base}/api/budgets`, { headers });
+  assert.equal((await unchanged.json()).budgets.length, 2);
+  const prefUpdate = await fetch(`${base}/api/budget/preferences`, { method: 'PUT', headers, body: JSON.stringify({ mode: 'tracking', groups: ['Living', 'Bills'], hiddenGroups: ['Bills'], categoryOrder: ['expense|food'] }) });
+  assert.equal(prefUpdate.status, 200);
+  const prefRoundTrip = await fetch(`${base}/api/budget/preferences`, { headers });
+  assert.deepEqual((await prefRoundTrip.json()).preferences.hiddenGroups, ['Bills']);
+  const rename = await fetch(`${base}/api/budget/structure`, { method: 'POST', headers, body: JSON.stringify({ kind: 'category', action: 'rename', name: 'Food', newName: 'Groceries', direction: 'expense' }) });
+  assert.equal(rename.status, 200, await rename.clone().text());
+  const renamed = await rename.json();
+  assert.equal(renamed.budgets.length, 2);
+  assert.ok(renamed.budgets.every((budget) => budget.category === 'Groceries'));
+  assert.deepEqual(renamed.preferences.categoryOrder, ['expense|groceries']);
+  const accountRequest = async (payload) => fetch(`${base}/api/accounts`, { method: 'POST', headers, body: JSON.stringify(payload) });
+  const cashResponse = await accountRequest({ name: 'Test checking', trackingType: 'cash', openingBalance: 1000, openingBalanceDate: '2026-01-01' });
+  assert.equal(cashResponse.status, 201, await cashResponse.clone().text());
+  const cashAccount = (await cashResponse.json()).account;
+  const cardResponse = await accountRequest({ name: 'Test card', trackingType: 'credit', accountType: 'Credit Card', openingBalance: 0, openingBalanceDate: '2026-01-01', creditDetails: { statementDay: 15, dueDay: 10, paymentAccountId: cashAccount.id, minimumEstimate: 200, weekendAdjustment: 'none' } });
+  assert.equal(cardResponse.status, 201, await cardResponse.clone().text());
+  const cardAccount = (await cardResponse.json()).account;
+  assert.equal(cardAccount.creditDetails.minimumEstimate, 200);
+  const cardCharge = await fetch(`${base}/api/transactions`, { method: 'POST', headers, body: JSON.stringify({ date: '2026-01-05', title: 'Card purchase', amount: 75, status: 'cleared', direction: 'expense', accountId: cardAccount.id, category: 'Groceries' }) });
+  assert.equal(cardCharge.status, 201, await cardCharge.clone().text());
+  const payment = await fetch(`${base}/api/transactions`, { method: 'POST', headers, body: JSON.stringify({ date: '2026-02-10', title: 'Card payment', amount: 75, status: 'actual', direction: 'transfer', accountId: cashAccount.id, toAccountId: cardAccount.id }) });
+  assert.equal(payment.status, 201, await payment.clone().text());
+  const invalidConversion = await fetch(`${base}/api/accounts/${cashAccount.id}`, { method: 'PUT', headers, body: JSON.stringify({ trackingType: 'credit' }) });
+  assert.equal(invalidConversion.ok, false);
+  const earlyCharge = await fetch(`${base}/api/transactions`, { method: 'POST', headers, body: JSON.stringify({ date: '2025-12-31', title: 'Before opening', amount: 1, status: 'actual', direction: 'expense', accountId: cardAccount.id }) });
+  assert.equal(earlyCharge.ok, false);
+  const referencedCashDelete = await fetch(`${base}/api/accounts/${cashAccount.id}`, { method: 'DELETE', headers });
+  assert.equal(referencedCashDelete.status, 409);
+  const spareCashResponse = await accountRequest({ name: 'Forecast funding', trackingType: 'cash', openingBalance: 100, openingBalanceDate: '2026-01-01' });
+  const spareCash = (await spareCashResponse.json()).account;
+  const spareCardResponse = await accountRequest({ name: 'Forecast card', trackingType: 'credit', openingBalance: 0, openingBalanceDate: '2026-01-01', creditDetails: { statementDay: 15, dueDay: 10, paymentAccountId: spareCash.id, minimumEstimate: 10 } });
+  assert.equal(spareCardResponse.status, 201);
+  const deleteFunding = await fetch(`${base}/api/accounts/${spareCash.id}`, { method: 'DELETE', headers });
+  assert.equal(deleteFunding.status, 409);
   console.log('Server smoke checks passed: production startup, frontend, health, rejected login, login and session.');
 } finally {
   if (server.exitCode === null) {

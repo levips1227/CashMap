@@ -13,6 +13,10 @@ dist-ssr
 *.local
 .env
 data
+/migration-backups/
+/tmp/plaid-sandbox/
+/tmp/plaid-ai-toolkit/
+/tmp/actual-reference/
 *.sqlite
 *.sqlite3
 *.db
