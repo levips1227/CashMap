@@ -1,5 +1,20 @@
 # Changelog
 
+## Ledger editing and dark mode contrast
+
+- Edit transaction fields in place on desktop and mobile, with Save and Cancel next to the row actions.
+- Center the ledger and tighten desktop row spacing.
+- Improve dark contrast for account chart series, chart labels, and Loan Manager controls and text.
+
+
+## Navigation, transaction editing, and appearance
+
+- Placed date presets beside Projection Window across workspace pages and renamed Next 90 Days.
+- Moved Recurring Payments into Transactions and Reconciliation into Accounts.
+- Opened single and batch transaction entry in a dialog and moved editing into the ledger row or mobile card.
+- Added a device-specific Light, Dark, or System preference in Settings > Profile. Report documents retain their print palette.
+
+
 ## Shorter mobile card header
 
 - Move the amount to the top right beside the date/title, with direction/status badges underneath; remove the separate amount row.

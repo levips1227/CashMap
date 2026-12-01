@@ -29,6 +29,24 @@ try {
   assert.ok(html.includes('mobile-transaction-balances'));
   assert.ok(html.includes('Account balance'));
   assert.ok(html.includes('Total cash'));
+  const editing = renderToStaticMarkup(React.createElement(Ledger, {
+    ...props,
+    editingKey: 'manual-1',
+    editor: {
+      date: React.createElement('input', { 'aria-label': 'Date' }),
+      title: React.createElement('input', { 'aria-label': 'Title', defaultValue: 'Groceries' }),
+      amount: React.createElement('input', { 'aria-label': 'Amount', defaultValue: '42' }),
+      status: React.createElement('select', { 'aria-label': 'Status' }),
+      actions: React.createElement('button', null, 'Save'),
+    },
+  }));
+  const editedCard = editing.match(/<article class="mobile-transaction mobile-transaction-editing">.*?<\/article>/)?.[0];
+  assert.ok(editedCard?.includes('mobile-transaction-heading'));
+  assert.ok(editedCard?.includes('aria-label="Amount"'));
+  assert.ok(editedCard?.includes('aria-label="Status"'));
+  assert.ok(editedCard?.includes('Account balance'));
+  assert.ok(editedCard?.includes('>Save</button>'));
+  assert.ok(editing.includes('Rent'));
   const empty = renderToStaticMarkup(React.createElement(Ledger, { ...props, entries: [] }));
   assert.ok(empty.includes('No transactions match'));
   console.log('Mobile ledger checks passed: selection, manual/generated/opening actions, balances, transfers, visible category and balances, and empty results.');

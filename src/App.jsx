@@ -40,11 +40,9 @@ import packageInfo from '../package.json';
 const VIEW_OPTIONS = [
   { id: 'overview', label: 'Overview' },
   { id: 'transactions', label: 'Transactions' },
-  { id: 'recurring', label: 'Recurring' },
   { id: 'accounts', label: 'Accounts' },
   { id: 'loans', label: 'Loans' },
   { id: 'budgets', label: 'Budgets' },
-  { id: 'reconcile', label: 'Reconcile' },
 ];
 
 const PASSWORD_MIN_LENGTH = 8;
@@ -671,6 +669,7 @@ function FilterButton({ active, onClick, children }) {
       type="button"
       className={`soft-button${active ? ' active' : ''}`}
       onClick={onClick}
+      aria-pressed={active}
     >
       {children}
     </button>
@@ -694,6 +693,33 @@ function SortHeaderButton({
       {isActive ? <span className="sort-marker">{activeSort.direction === 'asc' ? '^' : 'v'}</span> : null}
     </button>
   );
+}
+
+function readThemePreference() {
+  try {
+    const value = localStorage.getItem('cashmap.theme');
+    return ['light', 'dark'].includes(value) ? value : 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+function SectionNavigation({ label, value, onChange, options }) {
+  return <nav className="section-navigation" aria-label={label}>
+    {options.map(([key, title]) => <button key={key} type="button" className={`soft-button${value === key ? ' active' : ''}`} aria-current={value === key ? 'page' : undefined} onClick={() => onChange(key)}>{title}</button>)}
+  </nav>;
+}
+
+function TransactionDialog({ children, busy, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return <dialog ref={ref} className="transaction-dialog" aria-label="Transaction entry" onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
+    {children}
+  </dialog>;
 }
 
 function SectionCard({ title, kicker, actions, children }) {
@@ -742,9 +768,9 @@ function SplitMetricCard({ label, leftLabel, leftValue, rightLabel, rightValue, 
   );
 }
 
-function Field({ label, hint, children }) {
+function Field({ label, hint, children, className = '' }) {
   return (
-    <label className="field">
+    <label className={`field${className ? ` ${className}` : ''}`}>
       <span className="field-label">{label}</span>
       {children}
       {hint ? <span className="field-hint">{hint}</span> : null}
@@ -1059,12 +1085,22 @@ export default function App() {
   const [inviteInfo, setInviteInfo] = useState(null);
   const [filters, setFilters] = useState(getInitialFilters);
   const [activeView, setActiveView] = useState('overview');
+  const [transactionsSection, setTransactionsSection] = useState('ledger');
+  const [accountsSection, setAccountsSection] = useState('accounts');
+  const [theme, setTheme] = useState(readThemePreference);
   const [accountDraft, setAccountDraft] = useState(getDefaultAccountDraft(DEFAULT_LOOKUPS));
   const [editingAccountId, setEditingAccountId] = useState(null);
   const [selectedAccountId, setSelectedAccountId] = useState(null);
   const [transactionEntryMode, setTransactionEntryMode] = useState('single');
-  const [mobileEditorOpen, setMobileEditorOpen] = useState(false);
-  const transactionEditorRef = useRef(null);
+  const [transactionDialogOpen, setTransactionDialogOpen] = useState(false);
+  const [inlineTransactionKey, setInlineTransactionKey] = useState(null);
+  const [transactionError, setTransactionError] = useState('');
+  useEffect(() => {
+    if (inlineTransactionKey === null) return;
+    const forms = document.querySelectorAll('.ledger-edit-title');
+    const visibleForm = Array.from(forms).find((form) => form.getClientRects().length > 0);
+    visibleForm?.focus();
+  }, [inlineTransactionKey]);
   const [transactionDraft, setTransactionDraft] = useState(getDefaultTransactionDraft());
   const [batchTransactionRows, setBatchTransactionRows] = useState(() => getDefaultBatchTransactionRows());
   const [transactionImportFile, setTransactionImportFile] = useState(null);
@@ -1095,6 +1131,10 @@ export default function App() {
   const [showOverviewWarnings, setShowOverviewWarnings] = useState(false);
   const [reconciliationDraft, setReconciliationDraft] = useState(getDefaultReconciliationDraft());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem('cashmap.theme', theme); } catch { /* preference storage is optional */ }
+  }, [theme]);
   const [settingsTab, setSettingsTab] = useState('profile');
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsMessage, setSettingsMessage] = useState({ type: '', message: '' });
@@ -1249,7 +1289,6 @@ export default function App() {
   const isEditingGeneratedOccurrence = Boolean(
     !editingTransactionId && transactionDraft.recurringRuleId && transactionDraft.occurrenceKey,
   );
-  const isEditingTransactionDraft = Boolean(editingTransactionId || isEditingGeneratedOccurrence);
   const budgetRange = useMemo(() => getMonthBounds(budgetMonth), [budgetMonth]);
   const budgetProjection = useMemo(() => buildProjection({
     accounts: data.accounts,
@@ -1390,6 +1429,10 @@ export default function App() {
       setAccountDraft(getDefaultAccountDraft(payload.lookups));
       const payloadCashAccounts = payload.accounts.filter((account) => (account.trackingType || 'cash') !== 'loan' && account.isActive);
       setTransactionDraft(getDefaultTransactionDraft(payloadCashAccounts));
+      setEditingTransactionId(null);
+      setInlineTransactionKey(null);
+      setTransactionDialogOpen(false);
+      setTransactionError('');
       setBatchTransactionRows(getDefaultBatchTransactionRows(payloadCashAccounts));
       setRuleDraft(getDefaultRuleDraft(payloadCashAccounts));
       setReconciliationDraft(getDefaultReconciliationDraft(payloadCashAccounts, payload.reconciliations));
@@ -2146,6 +2189,7 @@ export default function App() {
   }
 
   function resetTransactionEditor() {
+    setTransactionError('');
     setEditingTransactionId(null);
     setTransactionDraft(getDefaultTransactionDraft(activeCashAccounts));
   }
@@ -2238,8 +2282,16 @@ export default function App() {
     }
   }
 
+  function closeTransactionEditor() {
+    setTransactionDialogOpen(false);
+    setInlineTransactionKey(null);
+    resetTransactionEditor();
+  }
+
   async function saveTransaction(event) {
     event.preventDefault();
+    if (busy) return;
+    setTransactionError('');
     setBusy(true);
     try {
       const savingGeneratedOccurrence = isEditingGeneratedOccurrence;
@@ -2251,10 +2303,10 @@ export default function App() {
         await budgetApi.createTransaction(payload);
         setSuccess(savingGeneratedOccurrence ? 'Recurring occurrence saved as a one-off transaction.' : 'Transaction saved.');
       }
-      resetTransactionEditor();
+      closeTransactionEditor();
       await loadWorkspace();
     } catch (error) {
-      setFailure(error);
+      setTransactionError(error.message || 'Unable to save the transaction.');
     } finally {
       setBusy(false);
     }
@@ -2262,15 +2314,18 @@ export default function App() {
 
   async function saveTransactionBatch(event) {
     event.preventDefault();
+    if (busy) return;
+    setTransactionError('');
     setBusy(true);
     try {
       const payload = validateBatchTransactionRows(batchTransactionRows);
       const response = await budgetApi.createTransactionsBatch(payload);
       setSuccess(`${response.transactions.length} transactions saved.`);
       resetBatchTransactionEditor();
+      closeTransactionEditor();
       await loadWorkspace();
     } catch (error) {
-      setFailure(error);
+      setTransactionError(error.message || 'Unable to save the transaction.');
     } finally {
       setBusy(false);
     }
@@ -2453,6 +2508,7 @@ export default function App() {
 
   function editAccount(account) {
     setActiveView('accounts');
+    setAccountsSection('accounts');
     setSelectedAccountId(account.id);
     setEditingAccountId(account.id);
     setAccountDraft({
@@ -2476,14 +2532,15 @@ export default function App() {
     setTransactionEntryMode('single');
     setEditingTransactionId(transaction.sourceType === 'manual' ? transaction.id : null);
     setTransactionDraft(buildTransactionDraftFromEntry(transaction));
-    setMobileEditorOpen(true);
-    if (window.matchMedia('(max-width: 820px)').matches) {
-      requestAnimationFrame(() => transactionEditorRef.current?.scrollIntoView({ block: 'start', behavior: 'auto' }));
-    }
+    setTransactionsSection('ledger');
+    setTransactionDialogOpen(false);
+    setInlineTransactionKey(transaction.id);
+    setTransactionError('');
   }
 
   function editRule(rule) {
-    setActiveView('recurring');
+    setActiveView('transactions');
+    setTransactionsSection('recurring');
     setEditingRuleId(rule.id);
     setRuleDraft({
       title: rule.title,
@@ -2593,7 +2650,8 @@ export default function App() {
       (item) => item.ruleId === entry.recurringRuleId && item.occurrenceDate === entry.date,
     );
 
-    setActiveView('recurring');
+    setActiveView('transactions');
+    setTransactionsSection('recurring');
     setOverrideDraft({
       id: matchedOverride?.id ?? null,
       ruleId: entry.recurringRuleId,
@@ -2793,7 +2851,133 @@ export default function App() {
   const chartAccounts = selectedAccountFilter === 'all'
     ? activeCashAccounts.slice(0, 4)
     : activeCashAccounts.filter((account) => account.id === selectedAccountFilter);
-  const showsProjectionControls = hasActiveHousehold && (activeView === 'overview' || activeView === 'transactions');
+  const transactionFields = (
+    <form className="form-grid transaction-fields" onSubmit={saveTransaction} tabIndex={-1} aria-label="Add transaction">
+      <Field label="Date">
+        <input
+          type="date"
+          value={transactionDraft.date}
+          onChange={(event) => setTransactionDraft((current) => ({ ...current, date: event.target.value }))}
+        />
+      </Field>
+      <Field label="Title">
+        <input
+          value={transactionDraft.title}
+          onChange={(event) => setTransactionDraft((current) => ({ ...current, title: event.target.value }))}
+          placeholder="Rent, payroll, Costco, transfer..."
+        />
+      </Field>
+      <Field label="Direction">
+        <select
+          value={transactionDraft.direction}
+          onChange={(event) => setTransactionDraft((current) => ({ ...current, direction: event.target.value }))}
+        >
+          {lookups.ruleDirections.map((direction) => (
+            <option key={direction} value={direction.toLowerCase()}>{direction}</option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Status">
+        <select
+          value={transactionDraft.status}
+          onChange={(event) => setTransactionDraft((current) => ({ ...current, status: event.target.value }))}
+        >
+          {lookups.statuses.map((status) => (
+            <option key={status} value={status.toLowerCase()}>{status}</option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Amount">
+        <input
+          type="number"
+          step="0.01"
+          min="0"
+          value={transactionDraft.amount}
+          onChange={(event) => setTransactionDraft((current) => ({ ...current, amount: event.target.value }))}
+        />
+      </Field>
+      <Field label={transactionDraft.direction === 'transfer' ? 'From account' : 'Account'}>
+        <select
+          value={transactionDraft.accountId}
+          onChange={(event) => setTransactionDraft((current) => ({ ...current, accountId: Number(event.target.value) }))}
+        >
+          <option value="">Select account</option>
+          {activeCashAccounts.map((account) => (
+            <option key={account.id} value={account.id}>{account.name}</option>
+          ))}
+        </select>
+      </Field>
+      {transactionDraft.direction === 'transfer' ? (
+        <Field label="To account">
+          <select
+            value={transactionDraft.toAccountId}
+            onChange={(event) => setTransactionDraft((current) => ({ ...current, toAccountId: Number(event.target.value) }))}
+          >
+            <option value="">Select destination</option>
+            {activeCashAccounts.filter((account) => account.id !== transactionDraft.accountId).map((account) => (
+              <option key={account.id} value={account.id}>{account.name}</option>
+            ))}
+          </select>
+        </Field>
+      ) : null}
+      <Field label="Category">
+        <CategoryPicker
+          value={transactionDraft.category}
+          onChange={(category) => setTransactionDraft((current) => ({ ...current, category }))}
+          options={categoryOptions}
+        />
+      </Field>
+      <Field label="Notes" className="transaction-field-wide" hint="Optional context like statement memo or why it differs from budget.">
+        <textarea
+          rows="3"
+          value={transactionDraft.notes}
+          onChange={(event) => setTransactionDraft((current) => ({ ...current, notes: event.target.value }))}
+        />
+      </Field>
+      {transactionError && <p className="banner error" role="alert">{transactionError}</p>}
+      <div className="form-actions">
+        <button type="submit" className="primary-button" disabled={busy}>
+          {editingTransactionId ? 'Update transaction' : isEditingGeneratedOccurrence ? 'Save occurrence' : 'Save transaction'}
+        </button>
+        <button type="button" className="soft-button" disabled={busy} onClick={closeTransactionEditor}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+
+  const editField = (field, value) => setTransactionDraft((draft) => ({ ...draft, [field]: value }));
+  function saveLedgerRow(event) {
+    const row = event.currentTarget.closest('.ledger-editing-row, .mobile-transaction-editing');
+    const controls = Array.from(row.querySelectorAll('input, select'));
+    if (controls.every((control) => control.reportValidity())) saveTransaction(event);
+  }
+
+  const ledgerEditor = inlineTransactionKey === null ? null : {
+    date: <input aria-label="Date" type="date" required value={transactionDraft.date} onChange={(event) => editField('date', event.target.value)} />,
+    title: <input className="ledger-edit-title" aria-label="Title" required value={transactionDraft.title} onChange={(event) => editField('title', event.target.value)} />,
+    category: <input aria-label="Category" placeholder="Category" value={transactionDraft.category} onChange={(event) => editField('category', event.target.value)} />,
+    notes: <input aria-label="Notes" placeholder="Notes" value={transactionDraft.notes} onChange={(event) => editField('notes', event.target.value)} />,
+    amount: <input aria-label="Amount" type="number" required inputMode="decimal" min="0" step="0.01" value={transactionDraft.amount} onChange={(event) => editField('amount', event.target.value)} />,
+    direction: <select aria-label="Direction" value={transactionDraft.direction} onChange={(event) => editField('direction', event.target.value)}>{lookups.ruleDirections.map((direction) => <option key={direction} value={direction.toLowerCase()}>{direction}</option>)}</select>,
+    status: <select aria-label="Status" value={transactionDraft.status} onChange={(event) => editField('status', event.target.value)}>{lookups.statuses.map((status) => <option key={status} value={status.toLowerCase()}>{status}</option>)}</select>,
+    account: <select aria-label="Account" required value={transactionDraft.accountId} onChange={(event) => {
+      const accountId = Number(event.target.value);
+      setTransactionDraft((draft) => ({ ...draft, accountId, toAccountId: draft.toAccountId === accountId ? '' : draft.toAccountId }));
+    }}><option value="">Select account</option>{cashAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>,
+    destination: transactionDraft.direction === 'transfer' && <select aria-label="Destination account" required value={transactionDraft.toAccountId} onChange={(event) => editField('toAccountId', event.target.value ? Number(event.target.value) : '')}><option value="">Select destination</option>{cashAccounts.filter((account) => account.id !== transactionDraft.accountId).map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>,
+    actions: <><button type="button" className="primary-button" disabled={busy} onClick={saveLedgerRow}>Save</button><button type="button" className="link-button" disabled={busy} onClick={closeTransactionEditor}>Cancel</button></>,
+    error: transactionError && <p className="ledger-edit-error" role="alert">{transactionError}</p>,
+  };
+
+  const today = getTodayKey();
+  const projectionPresets = [
+    { label: 'This Month', ...getDefaultDateRange() },
+    { label: 'Next 30 Days', startDate: today, endDate: addDays(today, 30) },
+    { label: 'Next 90 Days', startDate: today, endDate: addDays(today, 90) },
+  ];
+  const showsProjectionControls = hasActiveHousehold;
+  const usesProjectionWindow = activeView === 'overview' || (activeView === 'transactions' && transactionsSection === 'ledger') || (activeView === 'accounts' && accountsSection === 'accounts');
 
   return (
     <div className="app-shell">
@@ -2838,28 +3022,6 @@ export default function App() {
               Log out
             </button>
           </div>
-          {showsProjectionControls ? (
-          <div className="range-pills">
-            <FilterButton
-              active={false}
-              onClick={() => setFilters((current) => ({ ...current, ...getDefaultDateRange() }))}
-            >
-              This Month
-            </FilterButton>
-            <FilterButton
-              active={false}
-              onClick={() => setFilters((current) => ({ ...current, startDate: getTodayKey(), endDate: addDays(getTodayKey(), 30) }))}
-            >
-              Next 30 Days
-            </FilterButton>
-            <FilterButton
-              active={false}
-              onClick={() => setFilters((current) => ({ ...current, startDate: getTodayKey(), endDate: addDays(getTodayKey(), 90) }))}
-            >
-              90 Day Forecast
-            </FilterButton>
-          </div>
-          ) : null}
         </div>
       </header>
 
@@ -2940,7 +3102,13 @@ export default function App() {
             <div className="kicker">Projection Window</div>
             <h2>{rangeTitle(filters)}</h2>
           </div>
+          <div className="range-pills projection-presets" role="group" aria-label="Projection window presets">
+            {projectionPresets.map(({ label, startDate, endDate }) => (
+              <FilterButton key={label} active={filters.startDate === startDate && filters.endDate === endDate} onClick={() => setFilters((current) => ({ ...current, startDate, endDate }))}>{label}</FilterButton>
+            ))}
+          </div>
         </div>
+        {!usesProjectionWindow && <p className="field-hint projection-hint">These dates apply to the overview, transaction ledger, and account projections.</p>}
         <div className="filters-grid">
           <Field label="Start date">
             <input
@@ -3030,8 +3198,8 @@ export default function App() {
                 <ResponsiveContainer width="100%" height={320}>
                   <LineChart data={projection.chartSeries} margin={{ top: 16, right: 16, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="4 4" stroke="rgba(148, 163, 184, 0.18)" />
-                    <XAxis dataKey="label" minTickGap={24} stroke="#6b7280" />
-                    <YAxis tickFormatter={formatCurrencyCompact} stroke="#6b7280" width={84} />
+                    <XAxis dataKey="label" minTickGap={24} stroke="var(--ink-3)" />
+                    <YAxis tickFormatter={formatCurrencyCompact} stroke="var(--ink-3)" width={84} />
                     <Tooltip
                       formatter={(value, key) => {
                         if (key === 'total') return [formatCurrency(value), 'Total cash'];
@@ -3040,15 +3208,15 @@ export default function App() {
                       }}
                       labelFormatter={(value, payload) => payload?.[0]?.payload?.date ? formatDateLabel(payload[0].payload.date) : value}
                     />
-                    <Legend />
+                    <Legend wrapperStyle={{ color: 'var(--ink-1)' }} formatter={(value) => <span className="chart-legend-label">{value}</span>} />
                     <ReferenceLine y={0} stroke="#f97316" strokeDasharray="6 6" />
-                    <Line type="monotone" dataKey="total" stroke="#155eef" strokeWidth={3} dot={false} name="Total cash" />
+                    <Line type="monotone" dataKey="total" stroke="var(--primary)" strokeWidth={3} dot={false} name="Total cash" />
                     {chartAccounts.map((account) => (
                       <Line
                         key={account.id}
                         type="monotone"
                         dataKey={`account-${account.id}`}
-                        stroke={account.color}
+                        stroke={`light-dark(${account.color || '#155eef'}, color-mix(in srgb, ${account.color || '#155eef'} 45%, white))`}
                         strokeWidth={2}
                         dot={false}
                         name={account.name}
@@ -3112,13 +3280,14 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'transactions' ? (
-        <div className={`content-grid transactions-page ${transactionEntryMode === 'batch' ? 'transaction-batch-layout' : 'split'}`}>
-          <div className="transaction-editor" ref={transactionEditorRef} data-mobile-open={mobileEditorOpen || isEditingTransactionDraft || transactionEntryMode === 'batch'}>
-            <button type="button" className="primary-button mobile-editor-toggle" aria-expanded={mobileEditorOpen || isEditingTransactionDraft || transactionEntryMode === 'batch'} aria-controls="transaction-editor-content" disabled={isEditingTransactionDraft || transactionEntryMode === 'batch'} onClick={() => setMobileEditorOpen((open) => !open)}>{isEditingTransactionDraft ? 'Editing Transaction' : transactionEntryMode === 'batch' ? 'Batch Transaction Entry' : mobileEditorOpen ? 'Hide Transaction Form' : '+ Add Transaction'}</button>
-            <div id="transaction-editor-content" className="transaction-editor-content">
+      {hasActiveHousehold && activeView === 'transactions' && <SectionNavigation label="Transactions sections" value={transactionsSection} onChange={setTransactionsSection} options={[["ledger", "Ledger"], ["recurring", "Recurring Payments"]]} />}
+      {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Account Details"], ["reconcile", "Reconciliation"]]} />}
+
+      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'ledger' ? (
+        <div className="content-grid transactions-page">
+          {transactionDialogOpen && <TransactionDialog busy={busy} onClose={closeTransactionEditor}>
           <SectionCard
-            title={editingTransactionId ? 'Edit transaction' : isEditingGeneratedOccurrence ? 'Edit recurring occurrence' : transactionEntryMode === 'batch' ? 'Batch transaction entry' : 'Add transaction'}
+            title={transactionEntryMode === 'batch' ? 'Batch Transaction Entry' : 'Add Transaction'}
             kicker={transactionEntryMode === 'batch' ? 'Save several rows together' : 'Manual Entry'}
             actions={(
               <div className="entry-mode-toggle">
@@ -3136,104 +3305,12 @@ export default function App() {
                 >
                   Batch entry
                 </button>
-                {isEditingTransactionDraft ? (
-                  <button type="button" className="soft-button" onClick={resetTransactionEditor}>Cancel edit</button>
-                ) : null}
+                <button type="button" className="soft-button" disabled={busy} onClick={closeTransactionEditor}>Close</button>
               </div>
             )}
           >
             {transactionEntryMode === 'single' ? (
-              <form className="form-grid" onSubmit={saveTransaction}>
-                <Field label="Date">
-                  <input
-                    type="date"
-                    value={transactionDraft.date}
-                    onChange={(event) => setTransactionDraft((current) => ({ ...current, date: event.target.value }))}
-                  />
-                </Field>
-                <Field label="Title">
-                  <input
-                    value={transactionDraft.title}
-                    onChange={(event) => setTransactionDraft((current) => ({ ...current, title: event.target.value }))}
-                    placeholder="Rent, payroll, Costco, transfer..."
-                  />
-                </Field>
-                <Field label="Direction">
-                  <select
-                    value={transactionDraft.direction}
-                    onChange={(event) => setTransactionDraft((current) => ({ ...current, direction: event.target.value }))}
-                  >
-                    {lookups.ruleDirections.map((direction) => (
-                      <option key={direction} value={direction.toLowerCase()}>{direction}</option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label="Status">
-                  <select
-                    value={transactionDraft.status}
-                    onChange={(event) => setTransactionDraft((current) => ({ ...current, status: event.target.value }))}
-                  >
-                    {lookups.statuses.map((status) => (
-                      <option key={status} value={status.toLowerCase()}>{status}</option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label="Amount">
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={transactionDraft.amount}
-                    onChange={(event) => setTransactionDraft((current) => ({ ...current, amount: event.target.value }))}
-                  />
-                </Field>
-                <Field label={transactionDraft.direction === 'transfer' ? 'From account' : 'Account'}>
-                  <select
-                    value={transactionDraft.accountId}
-                    onChange={(event) => setTransactionDraft((current) => ({ ...current, accountId: Number(event.target.value) }))}
-                  >
-                    <option value="">Select account</option>
-                    {activeCashAccounts.map((account) => (
-                      <option key={account.id} value={account.id}>{account.name}</option>
-                    ))}
-                  </select>
-                </Field>
-                {transactionDraft.direction === 'transfer' ? (
-                  <Field label="To account">
-                    <select
-                      value={transactionDraft.toAccountId}
-                      onChange={(event) => setTransactionDraft((current) => ({ ...current, toAccountId: Number(event.target.value) }))}
-                    >
-                      <option value="">Select destination</option>
-                      {activeCashAccounts.filter((account) => account.id !== transactionDraft.accountId).map((account) => (
-                        <option key={account.id} value={account.id}>{account.name}</option>
-                      ))}
-                    </select>
-                  </Field>
-                ) : null}
-                <Field label="Category">
-                  <CategoryPicker
-                    value={transactionDraft.category}
-                    onChange={(category) => setTransactionDraft((current) => ({ ...current, category }))}
-                    options={categoryOptions}
-                  />
-                </Field>
-                <Field label="Notes" hint="Optional context like statement memo or why it differs from budget.">
-                  <textarea
-                    rows="3"
-                    value={transactionDraft.notes}
-                    onChange={(event) => setTransactionDraft((current) => ({ ...current, notes: event.target.value }))}
-                  />
-                </Field>
-                <div className="form-actions">
-                  <button type="submit" className="primary-button" disabled={busy}>
-                    {editingTransactionId ? 'Update transaction' : isEditingGeneratedOccurrence ? 'Save occurrence' : 'Save transaction'}
-                  </button>
-                  <button type="button" className="soft-button" onClick={resetTransactionEditor}>
-                    Reset
-                  </button>
-                </div>
-              </form>
+              transactionFields
             ) : (
               <form className="form-grid" onSubmit={saveTransactionBatch}>
                 <div className="inline-note">
@@ -3389,6 +3466,7 @@ export default function App() {
                   </table>
                 </div>
                 <div className="form-actions">
+                  {transactionError && <p className="banner error" role="alert">{transactionError}</p>}
                   <button type="button" className="soft-button" onClick={addBatchTransactionRow}>
                     Add row
                   </button>
@@ -3402,10 +3480,8 @@ export default function App() {
               </form>
             )}
           </SectionCard>
-
-            </div>
-          </div>
-          <SectionCard title="Ledger view" kicker="Projected + actual transactions">
+          </TransactionDialog>}
+          <SectionCard title="Transaction Ledger" kicker="Projected and recorded transactions" actions={<button type="button" className="primary-button" disabled={busy} onClick={() => { closeTransactionEditor(); setTransactionEntryMode('single'); setTransactionDialogOpen(true); }}>Add Transaction</button>}>
             <div className="ledger-toolbar">
               <label className="check-cell ledger-select-all">
                 <input
@@ -3440,7 +3516,7 @@ export default function App() {
                 ) : null}
               </div>
             </div>
-            <MobileTransactionLedger entries={sortedVisibleEntries} sort={ledgerSort} onSortChange={setLedgerSort} isSelectable={isSelectableLedgerEntry} isSelected={(entry) => selectedLedgerEntryIds.includes(getLedgerSelectionId(entry))} onToggle={toggleLedgerEntrySelection} onEdit={editTransaction} onDelete={removeTransaction} statusClassName={statusClassName} directionClassName={directionClassName} />
+            <MobileTransactionLedger editingKey={inlineTransactionKey} editor={ledgerEditor} entries={sortedVisibleEntries} sort={ledgerSort} onSortChange={setLedgerSort} isSelectable={isSelectableLedgerEntry} isSelected={(entry) => selectedLedgerEntryIds.includes(getLedgerSelectionId(entry))} onToggle={toggleLedgerEntrySelection} onEdit={editTransaction} onDelete={removeTransaction} statusClassName={statusClassName} directionClassName={directionClassName} />
             <div className="table-wrap ledger-table-wrap">
               <table className="data-table ledger-table">
                 <thead>
@@ -3465,10 +3541,11 @@ export default function App() {
                 </thead>
                 <tbody>
                   {sortedVisibleEntries.map((entry) => {
+                    const edit = inlineTransactionKey === entry.id ? ledgerEditor : null;
                     const isSelectable = isSelectableLedgerEntry(entry);
                     const selectionId = getLedgerSelectionId(entry);
                     return (
-                    <tr key={entry.id}>
+                    <tr key={entry.id} className={edit ? 'ledger-editing-row' : undefined}>
                       <td>
                         {isSelectable ? (
                           <input
@@ -3478,29 +3555,33 @@ export default function App() {
                           />
                         ) : null}
                       </td>
-                      <td>{formatDateLabel(entry.date)}</td>
+                      <td>{edit ? edit.date : formatDateLabel(entry.date)}</td>
                       <td>
-                        <div className="table-primary">{entry.title}</div>
-                        <div className="table-secondary">{entry.category || entry.sourceType}</div>
+                        {edit ? <div className="ledger-edit-stack">{edit.title}{edit.category}{edit.notes}</div> : <>
+                          <div className="table-primary">{entry.title}</div>
+                          <div className="table-secondary">{entry.category || entry.sourceType}</div>
+                        </>}
                       </td>
                       <td>
-                        <div className="flow-cell">
+                        {edit ? <div className="ledger-edit-stack">{edit.amount}{edit.direction}</div> : <div className="flow-cell">
                           <span className={directionClassName(entry.direction)}>
                             {entry.direction === 'opening' ? 'Start' : entry.direction}
                           </span>
                           <strong>{formatCurrency(entry.amount)}</strong>
-                        </div>
+                        </div>}
                       </td>
                       <td>
-                        <div className="table-primary">{entry.account?.name || 'Unassigned'}</div>
-                        {entry.toAccount ? <div className="table-secondary">to {entry.toAccount.name}</div> : null}
+                        {edit ? <div className="ledger-edit-stack">{edit.account}{edit.destination}</div> : <>
+                          <div className="table-primary">{entry.account?.name || 'Unassigned'}</div>
+                          {entry.toAccount ? <div className="table-secondary">to {entry.toAccount.name}</div> : null}
+                        </>}
                       </td>
-                      <td><span className={statusClassName(entry.status)}>{entry.status}</span></td>
+                      <td>{edit ? edit.status : <span className={statusClassName(entry.status)}>{entry.status}</span>}</td>
                       <td>{entry.accountBalanceAfter !== null ? formatCurrency(entry.accountBalanceAfter) : '—'}</td>
                       <td>{formatCurrency(entry.totalBalanceAfter)}</td>
                       <td>
                         <div className="card-row-actions">
-                          {entry.sourceType === 'manual' ? (
+                          {edit ? edit.actions : entry.sourceType === 'manual' ? (
                             <>
                               <button type="button" className="link-button" onClick={() => editTransaction(entry)}>Edit</button>
                               <button type="button" className="link-button danger" onClick={() => removeTransaction(entry.id)}>Delete</button>
@@ -3517,6 +3598,7 @@ export default function App() {
                             </button>
                           )}
                         </div>
+                        {edit?.error}
                       </td>
                     </tr>
                     );
@@ -3533,7 +3615,7 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'recurring' ? (
+      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'recurring' ? (
         <div className="content-grid split">
           <SectionCard
             title={editingRuleId ? 'Edit recurring rule' : 'Add recurring rule'}
@@ -3885,7 +3967,7 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'accounts' ? (
+      {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'accounts' ? (
         <div className="content-grid split">
           <SectionCard
             title={editingAccountId ? 'Edit account' : 'Add account'}
@@ -4334,9 +4416,9 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'reconcile' ? (
+      {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'reconcile' ? (
         <div className="content-grid split">
-          <SectionCard title="Reconcile account" kicker="Tie your ledger to a statement balance">
+          <SectionCard title="Reconcile Account" kicker="Tie your ledger to a statement balance">
             <form className="form-grid" onSubmit={saveReconciliation}>
               <Field label="Cash account">
                 <select
@@ -4566,6 +4648,7 @@ export default function App() {
                     <strong>{session.user.role}</strong>
                   </div>
                 </div>
+                <Field label="Appearance"><select value={theme} onChange={(event) => setTheme(event.target.value)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></Field>
                 <form className="form-grid" onSubmit={saveProfileDetails}>
                   <Field label="First name">
                     <input
