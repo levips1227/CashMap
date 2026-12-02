@@ -2084,6 +2084,25 @@ button:disabled { cursor: not-allowed; }
 .review-match-option { display:flex; align-items:center; gap:.75rem; padding:.6rem; border:1px solid var(--line); border-radius:6px; cursor:pointer; }
 .review-match-option > span:nth-child(2) { flex:1; }
 .review-other-toggle { display:flex !important; align-items:center; gap:.4rem; }
+.review-match-card { margin:.25rem 0; padding:1rem; border:1px solid var(--line); border-radius:12px; background:var(--panel-strong); }
+.review-match-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.75rem 1rem; margin-bottom:.8rem; }
+.review-match-heading h4 { color:var(--ink-1); font-size:.95rem; margin:0 0 .2rem; }
+.review-match-heading p { margin:0; }
+.review-detail .review-other-toggle { margin:0; display:flex; align-items:center; gap:.45rem; white-space:nowrap; }
+.review-detail .review-other-toggle input { width:1rem; min-width:1rem; height:1rem; min-height:0; padding:0; margin:0; accent-color:var(--primary); }
+.review-match-list { display:block; max-height:250px; overflow:auto; border:1px solid var(--line); border-radius:8px; }
+.review-match-columns, .review-detail .review-match-option { display:grid; grid-template-columns:1.3rem minmax(140px,1fr) minmax(95px,.4fr) minmax(75px,.3fr) minmax(85px,.35fr); align-items:center; gap:.75rem; padding:.65rem .8rem; }
+.review-match-columns { color:var(--ink-2); background:light-dark(#eef3f8,#253a53); font-size:.72rem; font-weight:700; }
+.review-match-columns span:last-child { text-align:right; }
+.review-detail .review-match-option { margin:0; border:0; border-radius:0; border-top:1px solid var(--line); color:var(--ink-1); font-size:.85rem; cursor:pointer; }
+.review-detail .review-match-option:hover, .review-detail .review-match-option:focus-within { background:light-dark(#edf5ff,#29425f); }
+.review-detail .review-match-option.is-selected { background:light-dark(#e5f0ff,#2a4564); }
+.review-detail .review-match-option input[type="radio"] { width:1rem; min-width:1rem; height:1rem; min-height:0; padding:0; margin:0; accent-color:var(--primary); }
+.review-match-name { font-weight:600; overflow-wrap:anywhere; }
+.review-match-status { color:var(--ink-2); text-transform:capitalize; }
+.review-match-amount { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; font-weight:600; }
+.review-no-matches { padding:.8rem; border:1px solid var(--line); border-radius:8px; }
+@media(max-width:820px) { .review-match-columns, .review-detail .review-match-option { grid-template-columns:1.3rem minmax(120px,1fr) 90px 70px 80px; min-width:510px; } .review-match-list { overflow:auto; } }
 .review-category-options { max-height:min(220px, 45vh); }
 .bank-map-actions { display:flex; align-items:center; justify-content:flex-end; gap:.5rem; width:min(480px, 70%); }
 .bank-account-map .bank-map-actions select { width:100%; min-width:0; }
