@@ -26,7 +26,7 @@ try {
   const link = await call('/api/bank/plaid/link-token', 'POST', {}); assert.ok(link.linkToken.startsWith('link-sandbox-'));
   const response = await fetch('https://sandbox.plaid.com/sandbox/public_token/create', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ client_id:process.env.PLAID_CLIENT_ID, secret:process.env.PLAID_SANDBOX_SECRET, institution_id:'ins_109508', initial_products:['transactions'] }) });
   const publicData = await response.json(); assert.equal(response.status, 200, publicData.error_code);
-  const linked = await call('/api/bank/plaid/exchange', 'POST', { publicToken:publicData.public_token, name:'Sandbox institution' });
+  const linked = await call('/api/bank/plaid/exchange', 'POST', { publicToken:publicData.public_token, institutionId:'ins_109508', name:'Sandbox institution' });
   let state = await call('/api/bank/plaid'); assert.equal(state.connections.length, 1); assert.ok(!JSON.stringify(state).includes('access-sandbox-')); assert.ok(!('cursor' in state.connections[0]));
   const remote = state.connections[0].accounts.find((account) => account.type === 'depository'); assert.ok(remote);
   const account = await call('/api/accounts', 'POST', { name:'Sandbox checking', trackingType:'cash', openingBalance:1000, openingBalanceDate:'2000-01-01' });

@@ -27,7 +27,7 @@ export default function PlaidBankPanel({ householdId, accounts, selectedAccount,
     if (!plaid?.create) throw new Error('Plaid Link is unavailable.');
     const handler = plaid.create({ token, ...(receivedRedirectUri ? { receivedRedirectUri } : {}),
       onSuccess: async (publicToken, metadata) => {
-        try { await run(() => budgetApi.exchangePlaidToken({ publicToken, name: metadata.institution?.name || 'Plaid connection' })); }
+        try { await run(() => budgetApi.exchangePlaidToken({ publicToken, institutionId: metadata.institution?.institution_id || '', name: metadata.institution?.name || 'Plaid connection' })); }
         finally { sessionStorage.removeItem('cashmap.plaid.link'); if (receivedRedirectUri) window.history.replaceState({}, '', window.location.pathname); }
       },
       onExit: (error) => { if (error) setMessage(error.display_message || 'Plaid Link was closed.'); sessionStorage.removeItem('cashmap.plaid.link'); if (receivedRedirectUri) window.history.replaceState({}, '', window.location.pathname); },
@@ -53,7 +53,7 @@ export default function PlaidBankPanel({ householdId, accounts, selectedAccount,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectRequest, state]);
   return <section className="panel plaid-panel"><div className="panel-head"><div><div className="kicker">Bank connections</div><h2>Plaid</h2></div><span className="budget-mode-chip">{state?.environment === 'production' ? 'Production' : 'Sandbox'}</span></div>
-    <p className="budget-help">Connect checking, savings, or credit-card accounts. New and uncertain activity is reviewed before it enters your ledger. An exact, unambiguous posted match can clear an existing entry.</p>
+    <p className="budget-help">Connect checking, savings, or credit-card accounts. Bank activity is reviewed before it is matched to or added to your ledger.</p>
     {selectedAccount && <p className="inline-note">Selected CashMap account: <strong>{selectedAccount.name}</strong>. Connect your bank, then select this account in the matching bank account’s dropdown, or create a separate CashMap account from a bank account below.</p>}
     {message && <p className="banner error" role="alert">{message}</p>}
     {state && !state.configured && <p className="inline-note">Plaid credentials and a stable encryption key must be configured on the server.</p>}

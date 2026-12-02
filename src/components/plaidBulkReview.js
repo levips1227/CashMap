@@ -4,7 +4,7 @@ export function planBulkReviews(planned, categories) {
   return planned.map(({ item, decision, account }) => {
     let error = ''; let payload;
     if (!item.accountId) error = 'Map its bank account first.';
-    else if (account?.trackingType === 'credit' && item.date < account.openingBalanceDate) error = `Dated before this card's opening balance (${account.openingBalanceDate}). Edit the card's opening date and balance first.`;
+    else if (decision.mode !== 'match' && account?.openingBalanceDate && item.date < account.openingBalanceDate) error = `Dated before this account's opening balance (${account.openingBalanceDate}). Edit the account's opening date and balance first.`;
     else if (item.workflow !== 'review' || item.matchedTransactionId) error = 'Review this changed or removed item individually.';
     else if (decision.mode === 'match') {
       if (!decision.matchId || !decision.candidates.some((entry) => entry.id === Number(decision.matchId))) error = 'Choose a matching transaction.';

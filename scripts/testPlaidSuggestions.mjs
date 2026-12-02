@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { suggestCategory } from '../src/components/plaidSuggestions.js';
-import { applyPlaidUpdates, resolvePlaidItem } from '../server/plaidStore.js';
+import { applyPlaidUpdates, resolvePlaidItem, assertPlaidInstitutionAvailable } from '../server/plaidStore.js';
 import { planBulkReviews } from '../src/components/plaidBulkReview.js';
 
 const categories = ['Groceries', 'Dining', 'Shopping', 'Payroll'];
@@ -57,10 +57,10 @@ test('card opening date prevents a historical import with a clear validation err
     const db = { path:path.join(dir, 'db.json'), state:{ counters:{ transactions:1 }, plaidConnections:[{ id:1, householdId:1, mappings:{ bank:2 } }], accounts:[{ id:2, householdId:1, trackingType:'credit', openingBalanceDate:'2026-12-01' }], plaidImportItems:[{ id:1, householdId:1, connectionId:1, externalAccountId:'bank', workflow:'review', date:'2026-11-25', title:'Airline', amount:500, direction:'expense' }], transactions:[] } };
     writeFileSync(db.path, JSON.stringify(db.state));
     const original = JSON.stringify(db.state);
-    assert.throws(() => resolvePlaidItem(db, 1, 1, 1, 'create', { category:'Travel' }), (error) => error.status === 400 && /predates the card opening balance/.test(error.message));
+    assert.throws(() => resolvePlaidItem(db, 1, 1, 1, 'create', { category:'Travel' }), (error) => error.status === 400 && /predates the account opening balance/.test(error.message));
     assert.equal(JSON.stringify(db.state), original);
     const planned = planBulkReviews([{ item:{ ...db.state.plaidImportItems[0], accountId:2 }, account:db.state.accounts[0], decision:{ mode:'category', category:'Travel' } }], ['Travel']);
-    assert.match(planned[0].error, /before this card's opening balance/);
+    assert.match(planned[0].error, /before this account's opening balance/);
     db.state.accounts[0].openingBalanceDate = '2026-01-01';
     resolvePlaidItem(db, 1, 1, 1, 'create', { category:'Travel' });
     assert.equal(db.state.transactions.length, 1);
@@ -85,3 +85,39 @@ for (const changed of [false, true]) {
     } finally { rmSync(dir, { recursive:true, force:true }); }
   });
 }
+
+test('Plaid sync leaves existing transactions unchanged until reviewed, and matches a cleared entry without changing it', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cashmap-review-existing-'));
+  try {
+    const tx = { id:5, householdId:1, accountId:2, direction:'expense', amount:10, date:'2026-01-02', status:'cleared', clearedOn:'2026-01-03', category:'Groceries', title:'Existing purchase' };
+    const db = { path:path.join(dir, 'db.json'), state:{ counters:{ plaidImportItems:1 }, plaidConnections:[{ id:1, householdId:1, cursor:'', mappings:{ bank:2 }, accounts:[] }], accounts:[{ id:2, householdId:1, trackingType:'cash', openingBalanceDate:'2026-01-01' }], plaidImportItems:[], transactions:[tx] } };
+    writeFileSync(db.path, JSON.stringify(db.state));
+    const before = JSON.stringify(tx);
+    applyPlaidUpdates(db, 1, 1, '', { added:[{ transaction_id:'bank-id', account_id:'bank', date:'2026-01-02', amount:10, name:'Shop' }], modified:[], removed:[], cursor:'next' });
+    assert.equal(JSON.stringify(db.state.transactions[0]), before);
+    assert.equal(db.state.plaidImportItems[0].workflow, 'review');
+    resolvePlaidItem(db, 1, 1, db.state.plaidImportItems[0].id, 'match', { transactionId:5 });
+    assert.equal(JSON.stringify(db.state.transactions[0]), before);
+    assert.equal(db.state.plaidImportItems[0].matchedTransactionId, 5);
+  } finally { rmSync(dir, { recursive:true, force:true }); }
+});
+
+test('cash opening date blocks historical imports without changing the ledger', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cashmap-opening-cash-'));
+  try {
+    const db = { path:path.join(dir, 'db.json'), state:{ counters:{ transactions:1 }, plaidConnections:[{ id:1, householdId:1, mappings:{ bank:2 } }], accounts:[{ id:2, householdId:1, trackingType:'cash', openingBalanceDate:'2026-02-01' }], plaidImportItems:[{ id:1, householdId:1, connectionId:1, externalAccountId:'bank', workflow:'review', date:'2026-01-01', title:'Shop', amount:10, direction:'expense' }], transactions:[] } };
+    writeFileSync(db.path, JSON.stringify(db.state));
+    const before = JSON.stringify(db.state);
+    assert.throws(() => resolvePlaidItem(db, 1, 1, 1, 'create', { category:'Shopping' }), /predates the account opening balance/);
+    assert.equal(JSON.stringify(db.state), before);
+  } finally { rmSync(dir, { recursive:true, force:true }); }
+});
+
+
+test('duplicate institution is rejected before exchanging a new public token', () => {
+  const db = { state:{ plaidConnections:[{ householdId:1, environment:'production', institutionId:'ins_100' }] } };
+  assert.throws(() => assertPlaidInstitutionAvailable(db, 1, 'production', 'ins_100'), /already connected/);
+  assert.doesNotThrow(() => assertPlaidInstitutionAvailable(db, 1, 'production', 'ins_101'));
+  assert.doesNotThrow(() => assertPlaidInstitutionAvailable(db, 2, 'production', 'ins_100'));
+  assert.throws(() => assertPlaidInstitutionAvailable(db, 1, 'production', ''), /did not provide/);
+});

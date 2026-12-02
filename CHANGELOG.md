@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.10.2
+
+- Require review before matching new Plaid activity, allow explicit matching of existing cleared transactions, and protect account opening balances.
+- Block repeated connections to the same institution within a household and retain existing ledger entries during bank changes.
+- Plaid Production requires explicit configuration and validation; sync remains manual and reconnect update mode is not implemented.
+
 ## 1.10.1
 
 - Added a Plaid Sandbox connection workflow with isolated test data, encrypted access tokens, account mapping, manual sync, and transaction review.

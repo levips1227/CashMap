@@ -98,7 +98,7 @@ import {
 } from './db.js';
 import { accountColorPalette, defaultAdminSettings } from './defaultState.js';
 import { plaidConfig, ensurePlaidConfigured, plaidRequest, encryptPlaidToken, decryptPlaidToken, readPlaidUpdates } from './plaidClient.js';
-import { listPlaidConnections, getPlaidConnection, listPlaidItems, createPlaidConnection, updatePlaidConnection, updatePlaidMappings, applyPlaidUpdates, resolvePlaidItem } from './plaidStore.js';
+import { listPlaidConnections, getPlaidConnection, listPlaidItems, createPlaidConnection, assertPlaidInstitutionAvailable, updatePlaidConnection, updatePlaidMappings, applyPlaidUpdates, resolvePlaidItem } from './plaidStore.js';
 import {
   defaultAdminSettings as legacyLoanAdminDefaults,
   defaultState as legacyLoanDefaultState,
@@ -1959,6 +1959,7 @@ app.post('/api/budget/structure', requireAuth, requireHouseholdWriteAccess, (req
 });
 
 const plaidSyncsInProgress = new Set();
+const plaidExchangesInProgress = new Set();
 function plaidSafety(config) {
   const livePath = path.resolve(__dirname, '..', 'data', 'budget-app.json').toLowerCase();
   const configuredPath = path.resolve(DB_PATH).toLowerCase();
@@ -1991,19 +1992,26 @@ app.post('/api/bank/plaid/link-token', requireAuth, requireHouseholdWriteAccess,
   } catch (error) { sendError(res, error); }
 });
 app.post('/api/bank/plaid/exchange', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  let lockKey; let acquired = false;
   try {
     const config = plaidForRequest();
     const token = String(req.body?.publicToken || '');
     assert(token.startsWith(`public-${config.environment}-`) && token.length < 512, 'The Link token does not match this Plaid environment.');
-    const result = await plaidRequest(config, '/item/public_token/exchange', { public_token: token });
     const householdId = req.activeHouseholdAccess.household.id;
-    const connection = createPlaidConnection(db, { householdId, environment: config.environment, itemId: result.item_id, accessTokenEncrypted: encryptPlaidToken(result.access_token, config), name: normalizeText(req.body?.name, 'Plaid connection').slice(0, 120), accounts: [] });
+    const institutionId = String(req.body?.institutionId || '');
+    lockKey = `${householdId}:${config.environment}`;
+    assert(!plaidExchangesInProgress.has(lockKey), 'Another bank connection is being added. Try again shortly.');
+    plaidExchangesInProgress.add(lockKey); acquired = true;
+    assertPlaidInstitutionAvailable(db, householdId, config.environment, institutionId);
+    const result = await plaidRequest(config, '/item/public_token/exchange', { public_token: token });
+    const connection = createPlaidConnection(db, { householdId, institutionId, environment: config.environment, itemId: result.item_id, accessTokenEncrypted: encryptPlaidToken(result.access_token, config), name: normalizeText(req.body?.name, 'Plaid connection').slice(0, 120), accounts: [] });
     try {
       const response = await plaidRequest(config, '/accounts/get', { access_token: result.access_token });
       updatePlaidConnection(db, householdId, connection.id, { accounts: plaidAccounts(response.accounts) });
     } catch { /* The encrypted Item remains saved and can be refreshed later. */ }
     res.status(201).json({ connectionId: connection.id });
   } catch (error) { sendError(res, error); }
+  finally { if (acquired) plaidExchangesInProgress.delete(lockKey); }
 });
 app.post('/api/bank/plaid/:id/accounts', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
   try {
