@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.10.3
+
+- Sync Plaid transactions only for mapped accounts using separate account cursors; hide previously staged activity for unmapped accounts without deleting it.
+- Add account filtering and sortable date, description, and account columns to transaction review.
+
 ## 1.10.2
 
 - Require review before matching new Plaid activity, allow explicit matching of existing cleared transactions, and protect account opening balances.

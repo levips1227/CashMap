@@ -4,6 +4,7 @@ import { budgetApi } from '../api';
 import { formatCurrency } from '../budgetEngine';
 import { normalizeMerchant, suggestCategory } from './plaidSuggestions';
 import { planBulkReviews } from './plaidBulkReview';
+import { filterAndSortReviews } from './reviewList';
 
 function matches(entry, item) {
   const sign = item.direction === 'expense' ? 1 : -1;
@@ -92,12 +93,15 @@ function ReviewItem({ item, accounts, categories, busy, onResolve, decision, onC
   </>;
 }
 
-export default function PlaidReview({ items, accounts, transactions, categories, onPlaidChange, onLedgerChange, onEditAccount }) {
+export default function PlaidReview({ items, accounts, transactions, categories, accountFilter, onAccountFilterChange, onPlaidChange, onLedgerChange, onEditAccount }) {
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [search, setSearch] = useState('');
   const [notice, setNotice] = useState(''); const [selected, setSelected] = useState([]); const [drafts, setDrafts] = useState({}); const [editOpen, setEditOpen] = useState(false);
+  const [sort, setSort] = useState({ key:'date', direction:'desc' });
   const reviews = items.filter((item) => ['review', 'changed', 'removed-linked'].includes(item.workflow));
-  const visible = reviews.filter((item) => `${item.title} ${item.date} ${accounts.find((account) => account.id === item.accountId)?.name || ''}`.toLowerCase().includes(search.toLowerCase()));
-  const selectedItems = reviews.filter((item) => selected.includes(item.id));
+  const visible = filterAndSortReviews(reviews, accounts, { search, accountFilter, sortKey:sort.key, sortDirection:sort.direction });
+  const selectedItems = visible.filter((item) => selected.includes(item.id));
+  function sortBy(key) { setSort((current) => ({ key, direction:current.key === key && current.direction === 'asc' ? 'desc' : 'asc' })); }
+  function sortHeader(key, label) { return <button type="button" className="review-sort" onClick={() => sortBy(key)}>{label} <span aria-hidden="true">{sort.key === key ? (sort.direction === 'asc' ? '▲' : '▼') : '↕'}</span></button>; }
   const change = (item, patch) => setDrafts((current) => ({ ...current, [item.id]: { ...current[item.id], ...patch } }));
   async function resolve(item, payload) {
     setBusy(true); setError(''); setNotice('');
@@ -132,7 +136,7 @@ export default function PlaidReview({ items, accounts, transactions, categories,
     {error && <p className="banner error" role="alert">{error}</p>}
     {notice && <p className="banner success" role="status">{notice}</p>}
     {editOpen && <BulkEditDialog count={selectedItems.length} categories={categories} onApply={applyCategory} onClose={() => setEditOpen(false)} />}
-    <div className="review-toolbar"><input aria-label="Search bank transactions" placeholder="Search transactions" value={search} onChange={(event) => setSearch(event.target.value)} /><span>{visible.length} of {reviews.length} to review</span><span>{selectedItems.length} selected</span><button type="button" className="soft-button" disabled={busy || !selectedItems.length} onClick={() => setEditOpen(true)}>Edit</button><button type="button" className="primary-button" disabled={busy || !selectedItems.length} onClick={resolveSelected}>Match / Post</button></div>
-    {reviews.length ? <div className="review-table-wrap"><table className="review-table"><thead><tr><th><input type="checkbox" aria-label="Select all visible transactions" checked={visible.length > 0 && visible.every((item) => selected.includes(item.id))} onChange={(event) => setSelected((current) => event.target.checked ? [...new Set([...current, ...visible.map((item) => item.id)])] : current.filter((id) => !visible.some((item) => item.id === id)))} /></th><th>Date</th><th>Bank description</th><th>Account</th><th className="review-amount">Spent</th><th className="review-amount">Received</th><th>Match / categorize</th><th>Action</th></tr></thead><tbody>{visible.map((item) => <ReviewItem key={item.id} item={item} accounts={accounts} categories={categories} busy={busy} onResolve={resolve} onEditAccount={onEditAccount} decision={decisionFor(item, items, transactions, categories, drafts)} onChange={(patch) => change(item, patch)} selected={selected.includes(item.id)} onSelect={(checked) => setSelected((current) => checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />)}</tbody></table>{!visible.length && <div className="empty-state">No transactions match your search.</div>}</div> : <div className="empty-state">No Plaid transactions need review.</div>}
+    <div className="review-toolbar"><input aria-label="Search bank transactions" placeholder="Search transactions" value={search} onChange={(event) => { setSearch(event.target.value); setSelected([]); }} /><select aria-label="Filter review transactions by account" value={accountFilter} onChange={(event) => { onAccountFilterChange(event.target.value); setSelected([]); }}><option value="all">All accounts</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select><span>{visible.length} of {reviews.length} to review</span><span>{selectedItems.length} selected</span><button type="button" className="soft-button" disabled={busy || !selectedItems.length} onClick={() => setEditOpen(true)}>Edit</button><button type="button" className="primary-button" disabled={busy || !selectedItems.length} onClick={resolveSelected}>Match / Post</button></div>
+    {reviews.length ? <div className="review-table-wrap"><table className="review-table"><thead><tr><th><input type="checkbox" aria-label="Select all visible transactions" checked={visible.length > 0 && visible.every((item) => selected.includes(item.id))} onChange={(event) => setSelected((current) => event.target.checked ? [...new Set([...current, ...visible.map((item) => item.id)])] : current.filter((id) => !visible.some((item) => item.id === id)))} /></th><th aria-sort={sort.key === "date" ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}>{sortHeader("date", "Date")}</th><th aria-sort={sort.key === "name" ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}>{sortHeader("name", "Bank description")}</th><th aria-sort={sort.key === "account" ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}>{sortHeader("account", "Account")}</th><th className="review-amount">Spent</th><th className="review-amount">Received</th><th>Match / categorize</th><th>Action</th></tr></thead><tbody>{visible.map((item) => <ReviewItem key={item.id} item={item} accounts={accounts} categories={categories} busy={busy} onResolve={resolve} onEditAccount={onEditAccount} decision={decisionFor(item, items, transactions, categories, drafts)} onChange={(patch) => change(item, patch)} selected={selected.includes(item.id)} onSelect={(checked) => setSelected((current) => checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />)}</tbody></table>{!visible.length && <div className="empty-state">No transactions match your search.</div>}</div> : <div className="empty-state">No Plaid transactions need review.</div>}
   </section>;
 }

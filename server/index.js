@@ -2042,8 +2042,24 @@ app.post('/api/bank/plaid/:id/sync', requireAuth, requireHouseholdWriteAccess, a
     assert(connection.environment === config.environment && !connection.disconnected, 'This connection belongs to another environment or is disconnected.');
     lockKey = `${householdId}:${connection.id}`;
     assert(!plaidSyncsInProgress.has(lockKey), 'A sync is already running.'); plaidSyncsInProgress.add(lockKey); acquired = true;
-    const updates = await readPlaidUpdates(config, decryptPlaidToken(connection.accessTokenEncrypted, config), connection.cursor);
-    res.json(applyPlaidUpdates(db, householdId, connection.id, connection.cursor, updates));
+    const mapped = Object.entries(connection.mappings || {}).filter(([, localId]) => Number(localId));
+    assert(mapped.length > 0, 'Map at least one account before syncing.');
+    const accessToken = decryptPlaidToken(connection.accessTokenEncrypted, config);
+    const totals = { count:0, removed:0, accounts:0 };
+    for (const [externalId, localId] of mapped) {
+      const cursor = connection.accountCursors?.[externalId] || '';
+      try {
+        const updates = await readPlaidUpdates(config, accessToken, cursor, plaidRequest, externalId);
+        const result = applyPlaidUpdates(db, householdId, connection.id, cursor, updates, { externalId, localId });
+        totals.count += result.count; totals.removed += result.removed; totals.accounts += 1;
+      } catch (error) {
+        console.error('Plaid account sync failed:', error.code || error.message);
+        const failure = new Error(`Sync stopped after ${totals.accounts} account(s). Completed accounts were saved; retry is safe. Check the bank connection or server logs if the problem persists.`);
+        failure.status = 502;
+        throw failure;
+      }
+    }
+    res.json(totals);
   } catch (error) { sendError(res, error); }
   finally { if (acquired) plaidSyncsInProgress.delete(lockKey); }
 });

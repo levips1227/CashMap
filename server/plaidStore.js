@@ -18,13 +18,13 @@ const requireConnection = (state, householdId, id) => {
   return item;
 };
 export function listPlaidConnections(db, householdId, environment) {
-  return db.state.plaidConnections.filter((item) => item.householdId === householdId && item.environment === environment).map((item) => { const safe = copy(item); delete safe.accessTokenEncrypted; delete safe.cursor; return safe; });
+  return db.state.plaidConnections.filter((item) => item.householdId === householdId && item.environment === environment).map((item) => { const safe = copy(item); delete safe.accessTokenEncrypted; delete safe.cursor; delete safe.accountCursors; return safe; });
 }
 export function getPlaidConnection(db, householdId, id) { return copy(requireConnection(db.state, householdId, id)); }
 export function listPlaidItems(db, householdId, environment) {
-  const ids = new Set(db.state.plaidConnections.filter((item) => item.householdId === householdId && item.environment === environment).map((item) => item.id));
-  return db.state.plaidImportItems.filter((item) => item.householdId === householdId && ids.has(item.connectionId)).map((item) => {
-    const connection = db.state.plaidConnections.find((entry) => entry.id === item.connectionId);
+  const connections = new Map(db.state.plaidConnections.filter((item) => item.householdId === householdId && item.environment === environment).map((item) => [item.id, item]));
+  return db.state.plaidImportItems.filter((item) => item.householdId === householdId && Number(connections.get(item.connectionId)?.mappings?.[item.externalAccountId])).map((item) => {
+    const connection = connections.get(item.connectionId);
     return { ...copy(item), accountId: Number(connection?.mappings?.[item.externalAccountId]) || null };
   });
 }
@@ -67,13 +67,17 @@ function signedForAccount(tx, accountId) {
   if (tx.accountId !== accountId) return 0;
   return tx.direction === 'expense' ? 1 : tx.direction === 'income' ? -1 : 0;
 }
-export function applyPlaidUpdates(db, householdId, connectionId, expectedCursor, updates) {
+export function applyPlaidUpdates(db, householdId, connectionId, expectedCursor, updates, accountScope = null) {
   return mutate(db, (state) => {
     const connection = requireConnection(state, householdId, connectionId);
-    if ((connection.cursor || '') !== (expectedCursor || '')) throw new Error('Another sync completed first; retry to avoid losing updates.');
+    if (accountScope && connection.disconnected) throw new Error('The connection was disconnected during sync.');
+    const cursor = accountScope ? connection.accountCursors?.[accountScope.externalId] : connection.cursor;
+    if ((cursor || '') !== (expectedCursor || '')) throw new Error('Another sync completed first; retry to avoid losing updates.');
+    if (accountScope && Number(connection.mappings?.[accountScope.externalId]) !== Number(accountScope.localId)) throw new Error('The account mapping changed during sync. Retry sync.');
     const incoming = [...updates.added, ...updates.modified];
     for (const raw of incoming) {
       if (!raw.transaction_id || !raw.account_id || !Number.isFinite(Number(raw.amount)) || !/^\d{4}-\d{2}-\d{2}$/.test(raw.date || '')) throw new Error('Plaid returned an invalid transaction; no updates were saved.');
+      if (accountScope && raw.account_id !== accountScope.externalId) throw new Error('Plaid returned activity for a different account; no updates were saved.');
       const existing = state.plaidImportItems.find((item) => item.connectionId === connection.id && item.externalId === raw.transaction_id);
       const prior = raw.pending_transaction_id ? state.plaidImportItems.find((item) => item.connectionId === connection.id && item.externalId === raw.pending_transaction_id) : null;
       if (prior) { prior.workflow = 'superseded'; prior.supersededBy = raw.transaction_id; prior.updatedAt = now(); }
@@ -99,9 +103,12 @@ export function applyPlaidUpdates(db, householdId, connectionId, expectedCursor,
     }
     for (const removed of updates.removed) {
       const item = state.plaidImportItems.find((record) => record.connectionId === connection.id && record.externalId === removed.transaction_id);
+      if (accountScope && ((removed.account_id && removed.account_id !== accountScope.externalId) || (item && item.externalAccountId !== accountScope.externalId))) throw new Error('Plaid returned a removal for a different account; no updates were saved.');
       if (item && item.workflow !== 'superseded') { item.workflow = item.matchedTransactionId ? 'removed-linked' : 'removed'; item.updatedAt = now(); }
     }
-    connection.cursor = updates.cursor; connection.lastSyncedAt = now(); connection.updatedAt = now();
+    if (accountScope) { connection.accountCursors ||= {}; connection.accountCursors[accountScope.externalId] = updates.cursor; }
+    else connection.cursor = updates.cursor;
+    connection.lastSyncedAt = now(); connection.updatedAt = now();
     return { count: incoming.length, removed: updates.removed.length };
   });
 }

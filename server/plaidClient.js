@@ -39,13 +39,13 @@ export async function plaidRequest(config, endpoint, payload, fetchImpl = fetch)
   if (!response.ok) { const error = new Error(`Plaid request failed (${body.error_code || response.status}).`); error.code = body.error_code; throw error; }
   return body;
 }
-export async function readPlaidUpdates(config, accessToken, initialCursor, request = plaidRequest) {
+export async function readPlaidUpdates(config, accessToken, initialCursor, request = plaidRequest, accountId = null) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     let cursor = initialCursor || '';
     const result = { added: [], modified: [], removed: [], cursor };
     try {
       for (let page = 0; page < 100; page += 1) {
-        const response = await request(config, '/transactions/sync', { access_token: accessToken, cursor, count: 500 });
+        const response = await request(config, '/transactions/sync', { access_token: accessToken, ...(cursor ? { cursor } : {}), count: 500, ...(accountId ? { options:{ account_id:accountId } } : {}) });
         result.added.push(...(response.added || [])); result.modified.push(...(response.modified || [])); result.removed.push(...(response.removed || []));
         cursor = response.next_cursor; result.cursor = cursor;
         if (!response.has_more) return result;

@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { applyPlaidUpdates, resolvePlaidItem } from '../server/plaidStore.js';
+import { applyPlaidUpdates, resolvePlaidItem, listPlaidItems, listPlaidConnections, updatePlaidMappings } from '../server/plaidStore.js';
 import { encryptPlaidToken, decryptPlaidToken, readPlaidUpdates } from '../server/plaidClient.js';
+import { filterAndSortReviews } from '../src/components/reviewList.js';
 
 function withDb(fn) {
   const dir = mkdtempSync(path.join(tmpdir(), 'cashmap-plaid-readiness-'));
@@ -60,4 +61,44 @@ test('pagination mutation restarts from the original cursor without applying par
   const result = await readPlaidUpdates({}, 'token', 'original', request);
   assert.deepEqual(result.added, [{ transaction_id:'complete' }]);
   assert.equal(result.cursor, 'done');
+});
+
+test('mapped accounts use separate cursors, replay legacy items once, and hide unmapped items', () => withDb(db => {
+  const connection = db.state.plaidConnections[0];
+  connection.environment = 'sandbox'; connection.cursor = 'legacy-item-cursor';
+  connection.accounts = [{ id:'bank', type:'depository' }, { id:'card', type:'credit' }];
+  connection.mappings = { bank:1 };
+  db.state.simplefinConnections = [];
+  const bank = { transaction_id:'bank-tx', account_id:'bank', date:'2026-02-01', amount:5, name:'Shop' };
+  const card = { transaction_id:'card-tx', account_id:'card', date:'2026-02-02', amount:8, name:'Cafe' };
+  applyPlaidUpdates(db, 1, 1, 'legacy-item-cursor', updates([bank, card], 'legacy-next'));
+  assert.equal(listPlaidItems(db, 1, 'sandbox').length, 1);
+  applyPlaidUpdates(db, 1, 1, '', updates([bank], 'bank-cursor'), { externalId:'bank', localId:1 });
+  assert.equal(db.state.plaidImportItems.length, 2);
+  assert.equal(db.state.plaidConnections[0].cursor, 'legacy-next');
+  assert.equal(db.state.plaidConnections[0].accountCursors.bank, 'bank-cursor');
+  assert.ok(!('accountCursors' in listPlaidConnections(db, 1, 'sandbox')[0]));
+  assert.throws(() => applyPlaidUpdates(db, 1, 1, '', updates([card], 'bad'), { externalId:'card', localId:2 }), /mapping changed/);
+  updatePlaidMappings(db, 1, 1, { bank:1, card:2 });
+  applyPlaidUpdates(db, 1, 1, '', updates([card], 'card-cursor'), { externalId:'card', localId:2 });
+  assert.equal(db.state.plaidImportItems.length, 2);
+  assert.equal(listPlaidItems(db, 1, 'sandbox').length, 2);
+  assert.throws(() => applyPlaidUpdates(db, 1, 1, 'bank-cursor', updates([card], 'bad'), { externalId:'bank', localId:1 }), /different account/);
+  assert.equal(db.state.plaidConnections[0].accountCursors.bank, 'bank-cursor');
+}));
+
+test('account sync requests start without the old cursor and pass the account in options', async () => {
+  const seen = [];
+  const request = async (_config, _endpoint, payload) => { seen.push(payload); return { added:[], next_cursor:'next', has_more:false }; };
+  await readPlaidUpdates({}, 'token', '', request, 'bank');
+  assert.equal(seen[0].options.account_id, 'bank');
+  assert.ok(!('cursor' in seen[0]));
+});
+
+test('review filter and sorting use the selected account and stable ordering', () => {
+  const accounts = [{ id:1, name:'Checking' }, { id:2, name:'Card' }];
+  const rows = [{ id:1, accountId:1, title:'Zoo', date:'2026-01-02' }, { id:2, accountId:2, title:'Apple', date:'2026-01-01' }, { id:3, accountId:2, title:'Bakery', date:'2026-01-03' }];
+  assert.deepEqual(filterAndSortReviews(rows, accounts, { accountFilter:'2', sortKey:'name', sortDirection:'asc' }).map((item) => item.id), [2, 3]);
+  assert.deepEqual(filterAndSortReviews(rows, accounts, { sortKey:'date', sortDirection:'desc' }).map((item) => item.id), [3, 1, 2]);
+  assert.deepEqual(filterAndSortReviews(rows, accounts, { sortKey:'account', sortDirection:'asc' }).map((item) => item.id), [2, 3, 1]);
 });

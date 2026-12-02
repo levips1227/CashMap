@@ -2038,6 +2038,9 @@ button:disabled { cursor: not-allowed; }
 .review-panel { margin-top: 1rem; }
 .review-toolbar { display:flex; align-items:center; gap:1rem; margin:1rem 0; color:var(--ink-2); font-size:.85rem; }
 .review-toolbar input { width:min(320px, 100%); }
+.review-toolbar select { width:auto; max-width:100%; min-width:180px; }
+.review-sort { color:inherit; background:transparent; padding:0; font:inherit; cursor:pointer; white-space:nowrap; }
+.review-sort span { color:var(--ink-2); }
 .review-toolbar { flex-wrap:wrap; }
 .review-toolbar button { white-space:nowrap; }
 .review-choice small { display:block; color:var(--ink-2); margin-top:.3rem; }
