@@ -38,12 +38,13 @@ For OAuth institutions, register the exact HTTPS redirect URL in the Plaid Dashb
 
 ## Runtime Requirements
 
-- Node.js `20.19+` or `22.12+`
+- Node.js `22.12+` (Node 22 LTS is the recommended baseline; Node 20 is end-of-life and some locked development dependencies require Node 22 or newer)
 - npm
 - A production HTTPS reverse proxy such as Nginx
 - systemd on the Ubuntu production server hosted on Oracle Cloud
 
 The production application is served by Express on port `4000`. Express serves the compiled Vite files from `dist/`.
+Before updating, check `node --version` in the deployment shell and inspect `systemctl cat cashmap`: the service may use a different Node executable than the interactive shell. Plan and test runtime changes separately before restarting the service.
 
 ## Updating From The Repository
 
