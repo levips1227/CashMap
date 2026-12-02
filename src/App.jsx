@@ -37,6 +37,7 @@ import {
 import LegacyLoanManager from './LegacyLoanManager';
 import MobileTransactionLedger from './components/MobileTransactionLedger';
 import PlaidBankPanel from './components/PlaidBankPanel';
+import PlaidReview from './components/PlaidReview';
 import ActualBudgetTable from './components/budget/ActualBudgetTable';
 import { toActualCategoryGroups } from './components/budget/cashMapBudgetAdapter';
 import { deriveCategoryOptions } from './components/budget/categoryOptions';
@@ -704,14 +705,14 @@ function SectionNavigation({ label, value, onChange, options }) {
   </nav>;
 }
 
-function TransactionDialog({ children, busy, onClose }) {
+function TransactionDialog({ children, busy, onClose, label = 'Transaction entry' }) {
   const ref = useRef(null);
   useEffect(() => {
     const dialog = ref.current;
     dialog.showModal();
     return () => dialog.close();
   }, []);
-  return <dialog ref={ref} className="transaction-dialog" aria-label="Transaction entry" onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
+  return <dialog ref={ref} className="transaction-dialog" aria-label={label} onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
     {children}
   </dialog>;
 }
@@ -1083,8 +1084,13 @@ export default function App() {
   const [filters, setFilters] = useState(getInitialFilters);
   const [activeView, setActiveView] = useState('overview');
   const [transactionsSection, setTransactionsSection] = useState('ledger');
+  const [plaidState, setPlaidState] = useState(null);
   const [ledgerScope, setLedgerScope] = useState('all');
   const [accountsSection, setAccountsSection] = useState('accounts');
+  const [accountDialogOpen, setAccountDialogOpen] = useState(false);
+  const [plaidAccountDraft, setPlaidAccountDraft] = useState(null);
+  const [accountEditorError, setAccountEditorError] = useState('');
+  const [plaidConnectRequest, setPlaidConnectRequest] = useState(0);
   const [theme, setTheme] = useState(readThemePreference);
   const [accountDraft, setAccountDraft] = useState(getDefaultAccountDraft(DEFAULT_LOOKUPS));
   const [editingAccountId, setEditingAccountId] = useState(null);
@@ -1189,7 +1195,7 @@ export default function App() {
     loadWorkspace();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  useEffect(() => { if (new URLSearchParams(window.location.search).has('oauth_state_id')) setActiveView('budgets'); }, []);
+  useEffect(() => { if (new URLSearchParams(window.location.search).has('oauth_state_id')) { setActiveView('accounts'); setAccountsSection('connections'); } }, []);
 
   const lookups = data.lookups || DEFAULT_LOOKUPS;
   const isAdmin = session.user?.role === 'Admin';
@@ -1197,6 +1203,14 @@ export default function App() {
   const settingsHouseholdId = settingsTab === 'admin-households' ? adminSelectedHouseholdId : activeHousehold?.id;
   const canManageActiveHousehold = Boolean(activeHousehold?.canManage);
   const hasActiveHousehold = Boolean(activeHousehold?.id);
+  useEffect(() => {
+    let cancelled = false;
+    setPlaidState(null);
+    if (activeHousehold?.id) budgetApi.getPlaid().then((result) => { if (!cancelled) setPlaidState(result); }).catch(() => { if (!cancelled) setPlaidState(null); });
+    return () => { cancelled = true; };
+  }, [activeHousehold?.id]);
+  const plaidReviewCount = (plaidState?.items || []).filter((item) => ['review', 'changed', 'removed-linked'].includes(item.workflow)).length;
+  const simplefinReviewCount = (data.bankSyncItems || []).filter((item) => item.status === 'review').length;
 
   useEffect(() => {
     const storageKey = getDebtPayoffStorageKey(session.user?.id, activeHousehold?.id);
@@ -2252,6 +2266,9 @@ export default function App() {
   function resetAccountEditor() {
     setEditingAccountId(null);
     setAccountDraft(getDefaultAccountDraft(lookups));
+    setPlaidAccountDraft(null);
+    setAccountEditorError('');
+    setAccountDialogOpen(false);
   }
 
   function resetTransactionEditor() {
@@ -2328,6 +2345,9 @@ export default function App() {
   async function saveAccount(event) {
     event.preventDefault();
     setBusy(true);
+    setAccountEditorError('');
+    let mappingFailure = '';
+    let savedMessage = '';
     try {
       const payload = {
         ...accountDraft,
@@ -2343,15 +2363,29 @@ export default function App() {
       };
       if (editingAccountId) {
         await budgetApi.updateAccount(editingAccountId, payload);
-        setSuccess('Account updated.');
+        savedMessage = 'Account updated.';
       } else {
-        await budgetApi.createAccount(payload);
-        setSuccess('Account created.');
+        const created = await budgetApi.createAccount(payload);
+        setSelectedAccountId(created.account.id);
+        if (plaidAccountDraft) {
+          try {
+            const latest = await budgetApi.getPlaid();
+            const connection = latest.connections.find((item) => item.id === plaidAccountDraft.connectionId);
+            if (!connection || connection.mappings?.[plaidAccountDraft.remoteId]) throw new Error('The bank account is no longer available for mapping.');
+            await budgetApi.savePlaidMappings(connection.id, { ...connection.mappings, [plaidAccountDraft.remoteId]:created.account.id });
+            setPlaidState(await budgetApi.getPlaid());
+            savedMessage = 'Account created and mapped to Plaid.';
+          } catch (mappingError) {
+            mappingFailure = `Account created, but not mapped: ${mappingError.message}. Map it in Bank connections.`;
+          }
+        } else savedMessage = 'Account created.';
       }
       resetAccountEditor();
       await loadWorkspace();
+      if (mappingFailure) setBanner({ type:'error', message:mappingFailure });
+      else setSuccess(savedMessage);
     } catch (error) {
-      setFailure(error);
+      setAccountEditorError(error.message || 'Could not save account.');
     } finally {
       setBusy(false);
     }
@@ -2730,6 +2764,9 @@ export default function App() {
     setActiveView('accounts');
     setAccountsSection('accounts');
     setSelectedAccountId(account.id);
+    setPlaidAccountDraft(null);
+    setAccountEditorError('');
+    setAccountDialogOpen(true);
     setEditingAccountId(account.id);
     setAccountDraft({
       name: account.name,
@@ -2750,6 +2787,14 @@ export default function App() {
       minimumEstimate: String(account.creditDetails?.minimumEstimate ?? 0),
       weekendAdjustment: account.creditDetails?.weekendAdjustment || 'none',
     });
+  }
+
+  function createAccountFromPlaid(connection, remote) {
+    setEditingAccountId(null);
+    setAccountEditorError('');
+    setPlaidAccountDraft({ connectionId:connection.id, remoteId:remote.id });
+    setAccountDraft({ ...getDefaultAccountDraft(lookups), name:remote.name, institution:connection.name, trackingType:remote.type === 'credit' ? 'credit' : 'cash', accountType:remote.subtype === 'savings' && lookups.cashAccountTypes.includes('Savings') ? 'Savings' : lookups.cashAccountTypes[0] });
+    setAccountDialogOpen(true);
   }
 
   function editTransaction(transaction) {
@@ -3202,7 +3247,7 @@ export default function App() {
     { label: 'Next 30 Days', startDate: today, endDate: addDays(today, 30) },
     { label: 'Next 90 Days', startDate: today, endDate: addDays(today, 90) },
   ];
-  const showsProjectionControls = hasActiveHousehold && activeView !== 'budgets';
+  const showsProjectionControls = hasActiveHousehold && (activeView === 'overview' || activeView === 'transactions');
   const usesProjectionWindow = activeView === 'overview' || (activeView === 'transactions' && transactionsSection === 'ledger') || (activeView === 'accounts' && accountsSection === 'accounts');
 
   return (
@@ -3506,8 +3551,10 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'transactions' && <SectionNavigation label="Transactions sections" value={transactionsSection} onChange={setTransactionsSection} options={[["ledger", "Ledger"], ["recurring", "Recurring Payments"]]} />}
-      {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Account Details"], ["reconcile", "Reconciliation"]]} />}
+      {hasActiveHousehold && activeView === 'transactions' && <SectionNavigation label="Transactions sections" value={transactionsSection} onChange={setTransactionsSection} options={[["ledger", "Ledger"], ["review", `Review Transactions (${plaidReviewCount + simplefinReviewCount})`], ["recurring", "Recurring Payments"]]} />}
+      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} categories={categoryOptions} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} />}
+      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && simplefinReviewCount > 0 && <section className="panel">{(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review').map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}</section>}
+      {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Account Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
 
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'ledger' ? (
         <div className="content-grid transactions-page">
@@ -4196,17 +4243,17 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'accounts' ? (
-        <div className="content-grid split">
+      {hasActiveHousehold && activeView === 'accounts' && accountDialogOpen && <TransactionDialog busy={busy} onClose={resetAccountEditor} label="Account entry">
           <SectionCard
             title={editingAccountId ? 'Edit account' : 'Add account'}
             kicker="Cash and credit-card accounts"
-            actions={editingAccountId ? (
-              <button type="button" className="soft-button" onClick={resetAccountEditor}>Cancel edit</button>
-            ) : null}
+            actions={(
+              <button type="button" className="soft-button" onClick={resetAccountEditor}>Close</button>
+            )}
           >
             <form className="form-grid" onSubmit={saveAccount}>
-              <Field label="Account kind" hint={editingAccountId ? 'Account kind cannot be changed after creation.' : undefined}><select value={accountDraft.trackingType} disabled={Boolean(editingAccountId)} onChange={(event) => setAccountDraft((current) => ({ ...current, trackingType: event.target.value }))}><option value="cash">Cash account</option><option value="credit">Credit card</option></select></Field>
+              {plaidAccountDraft && <div className="inline-note">Review the opening balance and date before saving. Plaid transaction history can overlap an opening balance; choose a date and amount that avoid counting it twice.</div>}
+              <Field label="Account kind" hint={editingAccountId ? 'Account kind cannot be changed after creation.' : plaidAccountDraft ? 'Account kind follows the linked bank account.' : undefined}><select value={accountDraft.trackingType} disabled={Boolean(editingAccountId || plaidAccountDraft)} onChange={(event) => setAccountDraft((current) => ({ ...current, trackingType: event.target.value }))}><option value="cash">Cash account</option><option value="credit">Credit card</option></select></Field>
               <Field label="Name">
                 <input
                   value={accountDraft.name}
@@ -4239,7 +4286,7 @@ export default function App() {
                   onChange={(event) => setAccountDraft((current) => ({ ...current, openingBalance: event.target.value }))}
                 />
               </Field>
-              <Field label="Opening balance date">
+              <Field label="Opening balance date" hint={accountDraft.trackingType === 'credit' ? 'Use the date the opening amount owed was valid. Earlier charges are blocked to avoid double counting; changing this date can change card balances and payment forecasts.' : undefined}>
                 <input
                   type="date"
                   value={accountDraft.openingBalanceDate}
@@ -4306,18 +4353,23 @@ export default function App() {
                 />
                 <span>{accountDraft.trackingType === 'credit' ? 'Include this card in payment forecasts.' : 'Include this account in active cash forecasting.'}</span>
               </label>
+              {accountEditorError && <p className="banner error" role="alert">{accountEditorError}</p>}
               <div className="form-actions">
                 <button type="submit" className="primary-button" disabled={busy}>
                   {editingAccountId ? 'Update account' : 'Save account'}
                 </button>
                 <button type="button" className="soft-button" onClick={resetAccountEditor}>
-                  Reset
+                  Cancel
                 </button>
               </div>
             </form>
           </SectionCard>
+      </TransactionDialog>}
 
-          <SectionCard title="Account details" kicker="Cash and credit">
+      {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'accounts' ? (
+        <div className="content-grid accounts-page">
+          <SectionCard title="Account details" kicker="Cash and credit" actions={<><button type="button" className="primary-button" onClick={() => { resetAccountEditor(); setAccountDialogOpen(true); }}>Add account</button><button type="button" className="soft-button" onClick={() => { setAccountsSection('connections'); setPlaidConnectRequest((value) => value + 1); }}>Add account from Plaid</button></>}>
+
             {selectedAccount ? (
               <div className="account-detail-stack">
                 <div className="account-detail-header">
@@ -4329,6 +4381,7 @@ export default function App() {
                     </div>
                   </div>
                   <div className="card-row-actions">
+                    <button type="button" className="soft-button" onClick={() => { setAccountsSection('connections'); setPlaidConnectRequest((value) => value + 1); }}>Connect to Plaid</button>
                     <button type="button" className="soft-button" onClick={() => editAccount(selectedAccount)}>
                       Edit
                     </button>
@@ -4490,7 +4543,12 @@ export default function App() {
               </div></div>
             </div>
           </SectionCard>
-          <PlaidBankPanel householdId={activeHousehold?.id} accounts={ledgerAccounts} transactions={data.transactions} onLedgerChange={loadWorkspace} />
+
+        </div>
+      ) : null}
+
+      {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'connections' && <div className="content-grid">
+          <PlaidBankPanel householdId={activeHousehold?.id} accounts={ledgerAccounts} selectedAccount={selectedAccount} plaidState={plaidState} connectRequest={plaidConnectRequest} onConnectHandled={() => setPlaidConnectRequest(0)} onCreateAccount={createAccountFromPlaid} onLedgerChange={loadWorkspace} onPlaidChange={setPlaidState} />
           <SectionCard title="Bank connections" kicker="SimpleFIN · powered by the Actual Budget integration model">
             <p className="budget-help">Use <a href="https://bridge.simplefin.org/simplefin/create" target="_blank" rel="noreferrer">SimpleFIN Bridge</a> to create a setup token, then paste it below. Bank credentials stay encrypted on the CashMap server. Linked accounts import into your existing ledger.</p>
             <form className="bank-connect-form" onSubmit={connectSimplefin}>
@@ -4503,10 +4561,8 @@ export default function App() {
               {(connection.accounts || []).map((account) => <label className="bank-account-map" key={account.id}><span>{account.institution ? `${account.institution} · ` : ''}{account.name}</span><select aria-label={`CashMap account for ${account.name}`} value={connection.mappings?.[account.id] || ''} onChange={(event) => updateSimplefinMapping(connection.id, { ...connection.mappings, [account.id]: event.target.value })}><option value="">Choose account</option>{activeCashAccounts.map((cashAccount) => <option value={cashAccount.id} key={cashAccount.id}>{cashAccount.name}</option>)}</select></label>)}
               <div className="form-actions"><button type="button" className="soft-button" disabled={budgetBankBusy} onClick={() => syncSimplefin(connection.id)}>Sync now</button><button type="button" className="soft-button danger-button" disabled={budgetBankBusy} onClick={() => disconnectSimplefin(connection.id)}>Disconnect</button>{connection.lastSyncError ? <span className="budget-negative">{connection.lastSyncError}</span> : null}</div>
             </div>)}
-            {(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review').map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}
           </SectionCard>
-        </div>
-      ) : null}
+      </div>}
 
       {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'reconcile' ? (
         <div className="content-grid split">

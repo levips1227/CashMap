@@ -1,7 +1,7 @@
 {
   "name": "budget-projection-app",
   "private": true,
-  "version": "1.9.4",
+  "version": "1.10.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,8 +12,8 @@
     "reset:admin": "node server/resetAdmin.js",
     "generate:import-template": "node scripts/generateImportTemplate.mjs && python scripts/patchImportTemplateDropdowns.py",
     "lint": "eslint .",
-    "preview": "vite preview"
-    ,"plaid:sandbox": "node scripts/startPlaidSandbox.mjs"
+    "preview": "vite preview",
+    "plaid:sandbox": "node scripts/startPlaidSandbox.mjs"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

@@ -30,8 +30,9 @@ try {
   let state = await call('/api/bank/plaid'); assert.equal(state.connections.length, 1); assert.ok(!JSON.stringify(state).includes('access-sandbox-')); assert.ok(!('cursor' in state.connections[0]));
   const remote = state.connections[0].accounts.find((account) => account.type === 'depository'); assert.ok(remote);
   const account = await call('/api/accounts', 'POST', { name:'Sandbox checking', trackingType:'cash', openingBalance:1000, openingBalanceDate:'2000-01-01' });
-  await call(`/api/bank/plaid/${linked.connectionId}/mappings`, 'PUT', { mappings: { [remote.id]:account.account.id } });
+  await call(`/api/bank/plaid/${linked.connectionId}/mappings`, 'PUT', { mappings: { [remote.id]:String(account.account.id) } });
   await call(`/api/bank/plaid/${linked.connectionId}/sync`, 'POST', {});
-  state = await call('/api/bank/plaid'); assert.equal(state.connections[0].mappings[remote.id], account.account.id);
+  state = await call('/api/bank/plaid'); assert.equal(Number(state.connections[0].mappings[remote.id]), account.account.id);
+  assert.ok(state.items.filter((item) => item.externalAccountId === remote.id).every((item) => item.accountId === account.account.id));
   console.log(`Real Sandbox API checks passed: Link token, exchange, encrypted Item, ${state.connections[0].accounts.length} simulated accounts, mapping and incremental sync.`);
 } finally { if (server.exitCode === null) { const stopped=once(server,'exit'); server.kill(); await stopped; } await rm(dir,{recursive:true,force:true}); }

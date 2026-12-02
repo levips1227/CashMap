@@ -4,6 +4,25 @@ CashMap is a personal finance web application for cash-flow projections, transac
 
 See [CHANGELOG.md](CHANGELOG.md) for release and implementation history.
 
+## Plaid Sandbox
+
+Plaid Sandbox runs against simulated institutions and a separate CashMap database. It does not use production Plaid connections or your normal CashMap data.
+
+1. Put your Sandbox client ID, Sandbox secret, and a persistent encryption key in your local `.env`; use the names in `.env.example`. Keep this file private and never commit it.
+2. Run `npm run build`, then `npm run plaid:sandbox` and open http://localhost:4100. Sign in with the administrator configured in your local environment and create a test household if needed.
+3. Open **Accounts → Bank connections** and connect with Plaid. Choose a Sandbox institution such as First Platypus Bank and use the Plaid test credentials `user_good` and `pass_good`. Map a test CashMap account or create one from a linked bank account.
+4. Map each linked account to the corresponding test CashMap account. Select **Sync transactions**, then open **Transactions → Review Transactions** to match or add the imported items. Initial history can take time to become available; sync again if necessary.
+
+The Sandbox database is stored under `tmp/plaid-sandbox/` and is separate from the normal database. Accounts can be mapped to existing accounts or created from a linked Plaid account; review the opening balance, date, and card payment settings. Sync is currently manual; automatic webhook updates are not implemented. Production is disabled by default and requires further security, transfer-matching, OAuth, and end-to-end review before connecting real accounts.
+
+## Plaid Production readiness
+
+The server has a Production configuration and an explicit enable switch, but **the integration is not yet approved for real accounts**. Sandbox Link, token exchange, account mapping, and sync have been exercised; Production OAuth and the complete pending/posted, transfer, matching, recovery, and multi-household workflows have not been fully validated. Automatic webhooks and reauthentication/update-mode flows are not implemented. Existing exact matches can automatically clear ledger entries during sync, so test matching behavior on a disposable copy first.
+
+Before enabling Plaid on OCI, create and verify a restorable backup of both the database and required stable secrets, and keep `PLAID_PRODUCTION_ENABLED=false` until the remaining checks pass. Configure the server's private environment with `PLAID_ENV=production`, `PLAID_CLIENT_ID`, `PLAID_PRODUCTION_SECRET`, and a unique, persistent `PLAID_ENCRYPTION_KEY` of at least 32 characters. The encryption key is required to decrypt saved bank connections after a restart or restore; do not replace or lose it. Store credentials only on the server, not in Git or build assets.
+
+For OAuth institutions, register the exact HTTPS redirect URL in the Plaid Dashboard and set it as `PLAID_REDIRECT_URI`; the redirect and return flow must be tested for the target institutions. Verify the service's actual environment, HTTPS, secure cookies, production access, backup/restore, and real-account connection limits before enabling the switch. Then test a limited connection, manual sync, category and payment matching, and reconciliation against statements. Disable the switch if validation fails. See [Plaid Link documentation](https://plaid.com/docs/api/link/) and [the readiness notes](docs/plaid-preparation.md).
+
 - [Runtime requirements](#runtime-requirements)
 - [Deploy updates](#updating-from-the-repository)
 - [Service commands](#production-service-commands)
@@ -372,7 +391,7 @@ The generated payment is a forecast: it reserves at least the estimate, increasi
 
 The transaction ledger offers All activity, Cash flow, and Credit cards views with an account selector. Cash totals exclude card balances. Credit-card forecast entries are generated in the projection and are adjusted through the card account settings, not saved as separate ledger transactions. Loans remain in the existing loan manager.
 
-Plaid is not connected yet. The current SimpleFIN connection is unchanged; the proposed Plaid adapter and import safeguards are described in [the Plaid preparation notes](docs/plaid-preparation.md).
+Plaid is available for isolated Sandbox testing; see [Plaid Production readiness](#plaid-production-readiness) before considering real accounts. The current SimpleFIN connection remains separate.
 
 CashMap's budget workspace uses its existing JSON data and transaction model. It is inspired by Actual Budget rather than connected to Actual's database. The previous isolated migration experiment is described in [the migration proof](docs/actual-budget-migration-proof.md); it did not replace the CashMap data store. See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution.
 
@@ -380,4 +399,4 @@ Choose a month and one to six desktop columns. Edit a category's monthly budget 
 
 The workspace is still being validated against the full requested workflow: category and group management, live bank connections, complete envelope semantics, accessibility, and interactive desktop and phone layouts have not all been verified. Keep backups of the JSON data store before upgrading.
 
-SimpleFIN Bridge connections are available in Budgets. Create a setup token at <https://bridge.simplefin.org/simplefin/create>, connect it in the Budget tab, map each bank account to a CashMap cash account, then sync. Exact amount and account matches within two business days are automatically marked cleared. New or ambiguous bank activity appears in the review queue, where it can be matched, added as a cleared ledger transaction, or ignored. Imported bank IDs and ignored review items prevent repeat imports. SimpleFIN Access URLs are encrypted at rest using the server's `JWT_SECRET`; keep that secret stable across restarts and backups. See the [SimpleFIN protocol](https://www.simplefin.org/protocol.html) and [third-party notices](THIRD_PARTY_NOTICES.md) for upstream details.
+SimpleFIN Bridge connections are available under Accounts → Bank connections. Create a setup token at <https://bridge.simplefin.org/simplefin/create>, connect it there, map each bank account to a CashMap cash account, then sync. Exact amount and account matches within two business days are automatically marked cleared. New or ambiguous bank activity appears in Transactions → Review Transactions, where it can be matched, added as a cleared ledger transaction, or ignored. Imported bank IDs and ignored review items prevent repeat imports. SimpleFIN Access URLs are encrypted at rest using the server's `JWT_SECRET`; keep that secret stable across restarts and backups. See the [SimpleFIN protocol](https://www.simplefin.org/protocol.html) and [third-party notices](THIRD_PARTY_NOTICES.md) for upstream details.

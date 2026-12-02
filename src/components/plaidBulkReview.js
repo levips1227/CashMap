@@ -1,0 +1,21 @@
+export function planBulkReviews(planned, categories) {
+  const matchCounts = new Map();
+  for (const { decision } of planned) if (decision.mode === 'match' && decision.matchId) matchCounts.set(decision.matchId, (matchCounts.get(decision.matchId) || 0) + 1);
+  return planned.map(({ item, decision, account }) => {
+    let error = ''; let payload;
+    if (!item.accountId) error = 'Map its bank account first.';
+    else if (account?.trackingType === 'credit' && item.date < account.openingBalanceDate) error = `Dated before this card's opening balance (${account.openingBalanceDate}). Edit the card's opening date and balance first.`;
+    else if (item.workflow !== 'review' || item.matchedTransactionId) error = 'Review this changed or removed item individually.';
+    else if (decision.mode === 'match') {
+      if (!decision.matchId || !decision.candidates.some((entry) => entry.id === Number(decision.matchId))) error = 'Choose a matching transaction.';
+      else if (matchCounts.get(decision.matchId) > 1) error = 'More than one selected item points to the same match.';
+      else payload = { action:'match', transactionId:Number(decision.matchId) };
+    } else if (decision.mode === 'transfer') {
+      if (!decision.otherAccount) error = 'Select a transfer account.';
+      else payload = { action:'transfer', otherAccountId:Number(decision.otherAccount) };
+    } else if (/^(TRANSFER_|LOAN_PAYMENTS)/.test(item.plaidCategory || '')) error = 'Possible transfer or loan payment; review individually.';
+    else if (!categories.includes(decision.category)) error = 'Choose a category.';
+    else payload = { action:'create', category:decision.category };
+    return { item, payload, error };
+  });
+}

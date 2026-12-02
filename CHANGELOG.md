@@ -1,11 +1,20 @@
 # Changelog
 
+## 1.10.1
+
+- Added a Plaid Sandbox connection workflow with isolated test data, encrypted access tokens, account mapping, manual sync, and transaction review.
+- Added a review tab with merchant-history and Plaid-category suggestions, matching, transfers, and bulk category editing and posting.
+- Preserved links between reviewed pending transactions and their posted versions; changed amounts remain in review without overwriting the ledger.
+- Moved bank connections to Accounts and added an account editor dialog, including an opening-date warning for imported card transactions.
+- Fixed Loan Manager background and inherited text colors for light and dark themes.
+- Plaid Production remains disabled by default. Manual sync is required; production OAuth, imports, transfer matching, security, and recovery still need end-to-end validation before real accounts are connected.
+
 ## Credit cards and cash flow
 
 - Added separate credit-card accounts and statement-cycle payment forecasts with a configurable estimate floor and optional weekend adjustment.
 - Kept card purchases in category budgets and cash-to-card payments in cash flow without treating the payment as another category expense.
 - Added All activity, Cash flow, and Credit cards ledger views and account selection. Existing loan records remain separate.
-- Added isolated forecast and API checks; Plaid integration remains a future step.
+- Added isolated forecast and API checks; Plaid support was added in 1.10.1.
 
 ## Budget label visibility
 
