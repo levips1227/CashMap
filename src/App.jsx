@@ -38,6 +38,7 @@ import LegacyLoanManager from './LegacyLoanManager';
 import MobileTransactionLedger from './components/MobileTransactionLedger';
 import PlaidBankPanel from './components/PlaidBankPanel';
 import PlaidReview from './components/PlaidReview';
+import SafeDateInput from './components/SafeDateInput';
 import ActualBudgetTable from './components/budget/ActualBudgetTable';
 import { toActualCategoryGroups } from './components/budget/cashMapBudgetAdapter';
 import { deriveCategoryOptions } from './components/budget/categoryOptions';
@@ -1098,6 +1099,13 @@ export default function App() {
   const [selectedAccountId, setSelectedAccountId] = useState(null);
   const [transactionEntryMode, setTransactionEntryMode] = useState('single');
   const [transactionDialogOpen, setTransactionDialogOpen] = useState(false);
+  const [ruleDialogOpen, setRuleDialogOpen] = useState(false);
+  const [ruleDialogTab, setRuleDialogTab] = useState('details');
+  const [ruleDetailsDirty, setRuleDetailsDirty] = useState(false);
+  const recurringRowsInitial = useRef('[]');
+  const [ruleDialogError, setRuleDialogError] = useState('');
+  const [reconciliationDialogOpen, setReconciliationDialogOpen] = useState(false);
+  const [reconciliationDialogError, setReconciliationDialogError] = useState('');
   const [inlineTransactionKey, setInlineTransactionKey] = useState(null);
   const [transactionError, setTransactionError] = useState('');
   useEffect(() => {
@@ -1508,6 +1516,8 @@ export default function App() {
       setEditingTransactionId(null);
       setInlineTransactionKey(null);
       setTransactionDialogOpen(false);
+      setRuleDialogOpen(false);
+      setReconciliationDialogOpen(false);
       setTransactionError('');
       setBatchTransactionRows(getDefaultBatchTransactionRows(payloadCashAccounts));
       setRuleDraft(getDefaultRuleDraft(payloadCashAccounts));
@@ -2293,6 +2303,14 @@ export default function App() {
     setRuleDraft(getDefaultRuleDraft(activeLedgerAccounts));
   }
 
+  function closeRuleEditor() {
+    setRuleDialogOpen(false);
+    setRuleDialogError('');
+    setRuleDetailsDirty(false);
+    closeRecurringOverrideModal();
+    resetRuleEditor();
+  }
+
   function resetOverrideEditor() {
     setOverrideDraft(null);
   }
@@ -2342,6 +2360,12 @@ export default function App() {
 
   function resetReconciliationEditor() {
     setReconciliationDraft(getDefaultReconciliationDraft(activeCashAccounts, data.reconciliations));
+  }
+
+  function closeReconciliationEditor() {
+    setReconciliationDialogOpen(false);
+    setReconciliationDialogError('');
+    resetReconciliationEditor();
   }
 
   async function saveAccount(event) {
@@ -2495,7 +2519,14 @@ export default function App() {
 
   async function saveRule(event) {
     event.preventDefault();
+    const initialRows = JSON.parse(recurringRowsInitial.current);
+    const scheduledDirty = recurringOverrideRows.some((row) => {
+      const initial = initialRows.find((entry) => entry.rowId === row.rowId);
+      return initial && Math.abs(parseCurrencyInput(row.amount) - parseCurrencyInput(initial.amount)) >= 0.005;
+    });
+    if (editingRuleId && scheduledDirty && !window.confirm('Scheduled transaction changes have not been saved. Saving the rule will close this window and discard those unsaved changes. Continue?')) return;
     setBusy(true);
+    setRuleDialogError('');
     try {
       const payload = {
         ...ruleDraft,
@@ -2516,10 +2547,10 @@ export default function App() {
         await budgetApi.createRecurringRule(payload);
         setSuccess('Recurring rule created.');
       }
-      resetRuleEditor();
+      closeRuleEditor();
       await loadWorkspace();
     } catch (error) {
-      setFailure(error);
+      setRuleDialogError(error.message || 'Could not save recurring rule.');
     } finally {
       setBusy(false);
     }
@@ -2728,6 +2759,7 @@ export default function App() {
   async function saveReconciliation(event) {
     event.preventDefault();
     setBusy(true);
+    setReconciliationDialogError('');
     try {
       const payload = {
         accountId: Number(reconciliationDraft.accountId),
@@ -2742,9 +2774,10 @@ export default function App() {
       await budgetApi.createReconciliation(payload);
       setSuccess('Reconciliation saved and selected transactions marked cleared.');
       resetReconciliationEditor();
+      setReconciliationDialogOpen(false);
       await loadWorkspace();
     } catch (error) {
-      setFailure(error);
+      setReconciliationDialogError(error.message || 'Could not save reconciliation.');
     } finally {
       setBusy(false);
     }
@@ -2814,6 +2847,11 @@ export default function App() {
   function editRule(rule) {
     setActiveView('transactions');
     setTransactionsSection('recurring');
+    setRuleDialogError('');
+    setRuleDetailsDirty(false);
+    setRuleDialogTab('details');
+    openRecurringOverrideModal(rule);
+    setRuleDialogOpen(true);
     setEditingRuleId(rule.id);
     setRuleDraft({
       title: rule.title,
@@ -2967,7 +3005,9 @@ export default function App() {
 
   function openRecurringOverrideModal(rule) {
     setRecurringModalRuleId(rule.id);
-    setRecurringOverrideRows(buildRecurringOverrideRows(rule));
+    const rows = buildRecurringOverrideRows(rule);
+    recurringRowsInitial.current = JSON.stringify(rows);
+    setRecurringOverrideRows(rows);
   }
 
   function closeRecurringOverrideModal() {
@@ -2983,13 +3023,18 @@ export default function App() {
 
   async function saveRecurringOverrideRows() {
     if (!recurringModalRule) return;
+    if (ruleDetailsDirty && !window.confirm('Rule detail changes have not been saved. Saving scheduled transactions will close this window and discard those unsaved changes. Continue?')) return;
     setBusy(true);
+    setRuleDialogError('');
     try {
       let saved = 0;
       let deleted = 0;
+      const initialRows = JSON.parse(recurringRowsInitial.current);
       for (const row of recurringOverrideRows) {
         const amount = parseCurrencyInput(row.amount);
         const originalAmount = parseCurrencyInput(row.originalAmount);
+        const initial = initialRows.find((entry) => entry.rowId === row.rowId);
+        if (initial && Math.abs(amount - parseCurrencyInput(initial.amount)) < 0.005) continue;
         if (Math.abs(amount - originalAmount) < 0.005) {
           if (row.overrideId) {
             await budgetApi.deleteRecurringOverride(row.overrideId);
@@ -3012,10 +3057,11 @@ export default function App() {
         saved += 1;
       }
       closeRecurringOverrideModal();
+      setRuleDialogOpen(false);
       setSuccess(`${saved} recurring override${saved === 1 ? '' : 's'} saved${deleted ? ` and ${deleted} reset` : ''}.`);
       await loadWorkspace();
     } catch (error) {
-      setFailure(error);
+      setRuleDialogError(`${error.message || 'Could not save scheduled transactions.'} Some changes may already have been saved; review before retrying.`);
     } finally {
       setBusy(false);
     }
@@ -3384,18 +3430,10 @@ export default function App() {
         {!usesProjectionWindow && <p className="field-hint projection-hint">These dates apply to the overview, transaction ledger, and account projections.</p>}
         <div className="filters-grid">
           <Field label="Start date">
-            <input
-              type="date"
-              value={filters.startDate}
-              onChange={(event) => setFilters((current) => ({ ...current, startDate: event.target.value }))}
-            />
+            <SafeDateInput value={filters.startDate} onChange={(startDate) => setFilters((current) => ({ ...current, startDate }))} />
           </Field>
           <Field label="End date">
-            <input
-              type="date"
-              value={filters.endDate}
-              onChange={(event) => setFilters((current) => ({ ...current, endDate: event.target.value }))}
-            />
+            <SafeDateInput value={filters.endDate} onChange={(endDate) => setFilters((current) => ({ ...current, endDate }))} />
           </Field>
           <Field label="Status filter">
             <select
@@ -3431,7 +3469,7 @@ export default function App() {
 
       {hasActiveHousehold && activeView === 'overview' ? (
         <div className="content-grid">
-          <section className="metric-grid">
+          <section className="metric-grid overview-metric-grid">
             <MetricCard
               label="Ending Cash"
               value={formatCurrency(projection.rangeEndSnapshot.total)}
@@ -3504,7 +3542,7 @@ export default function App() {
           </SectionCard>
 
           <SectionCard title="Accounts under watch" kicker="Balance health">
-            <div className="account-card-grid">
+            <div className="account-card-grid overview-account-card-grid">
               {projection.accountSummaries.map((account) => (
                 <article key={account.id} className={`account-card${account.needsAttention ? ' danger' : account.lowCash ? ' warning' : ''}`}>
                   <div className="account-card-head">
@@ -3894,15 +3932,16 @@ export default function App() {
       ) : null}
 
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'recurring' ? (
-        <div className="content-grid split">
+        <div className="content-grid">
+          {ruleDialogOpen && <TransactionDialog busy={busy} onClose={closeRuleEditor} label="Recurring rule entry">
           <SectionCard
             title={editingRuleId ? 'Edit recurring rule' : 'Add recurring rule'}
             kicker="Auto-generated future cash flow"
-            actions={editingRuleId ? (
-              <button type="button" className="soft-button" onClick={resetRuleEditor}>Cancel edit</button>
-            ) : null}
+            actions={<button type="button" className="soft-button" disabled={busy} onClick={closeRuleEditor}>Close</button>}
           >
-            <form className="form-grid" onSubmit={saveRule}>
+            {editingRuleId && <div className="entry-mode-toggle recurring-dialog-tabs" role="tablist" aria-label="Recurring rule editor"><button type="button" role="tab" aria-selected={ruleDialogTab === 'details'} className={`soft-button${ruleDialogTab === 'details' ? ' active' : ''}`} onClick={() => setRuleDialogTab('details')}>Rule details</button><button type="button" role="tab" aria-selected={ruleDialogTab === 'scheduled'} className={`soft-button${ruleDialogTab === 'scheduled' ? ' active' : ''}`} onClick={() => setRuleDialogTab('scheduled')}>Scheduled transactions</button></div>}
+            {editingRuleId && <p className="budget-help">Save each tab separately; saving closes this window.</p>}
+            <form className="form-grid" onSubmit={saveRule} onChange={() => setRuleDetailsDirty(true)} style={{ display: ruleDialogTab === 'details' ? undefined : 'none' }}>
               <Field label="Title">
                 <input
                   value={ruleDraft.title}
@@ -4039,54 +4078,92 @@ export default function App() {
                   onChange={(event) => setRuleDraft((current) => ({ ...current, notes: event.target.value }))}
                 />
               </Field>
+              {ruleDialogError && <p className="banner error" role="alert">{ruleDialogError}</p>}
               <div className="form-actions">
                 <button type="submit" className="primary-button" disabled={busy}>
                   {editingRuleId ? 'Update recurring rule' : 'Save recurring rule'}
                 </button>
-                <button type="button" className="soft-button" onClick={resetRuleEditor}>
-                  Reset
+                <button type="button" className="soft-button" disabled={busy} onClick={closeRuleEditor}>
+                  Cancel
                 </button>
               </div>
             </form>
+            {editingRuleId && ruleDialogTab === 'scheduled' && <div className="recurring-scheduled-tab"><p className="budget-help">Adjust individual upcoming amounts without changing the base rule.</p>
+            <div className="table-wrap">
+              <table className="data-table recurring-override-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Base amount</th>
+                    <th>Override amount</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recurringOverrideRows.map((row) => {
+                    const changed = Math.abs(parseCurrencyInput(row.amount) - parseCurrencyInput(row.originalAmount)) >= 0.005;
+                    return (
+                      <tr key={row.rowId}>
+                        <td>
+                          <div className="table-primary">{formatDateLabel(row.occurrenceDate)}</div>
+                          {row.overrideId ? <div className="table-secondary">Saved override</div> : null}
+                        </td>
+                        <td>{formatCurrency(parseCurrencyInput(row.originalAmount))}</td>
+                        <td>
+                          <input
+                            value={row.amount}
+                            onChange={(event) => updateRecurringOverrideRow(row.rowId, { amount: event.target.value })}
+                            onBlur={() => updateRecurringOverrideRow(row.rowId, { amount: formatCurrencyInput(row.amount) })}
+                          />
+                        </td>
+                        <td>
+                          <span className={changed ? 'pill warning' : 'pill muted'}>
+                            {changed ? 'override' : 'base rule'}
+                          </span>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="link-button"
+                            onClick={() => updateRecurringOverrideRow(row.rowId, { amount: row.originalAmount })}
+                          >
+                            Reset
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {!recurringOverrideRows.length ? (
+                <div className="empty-state">No future transactions are available for this rule.</div>
+              ) : null}
+            </div>
+              {ruleDialogError && <p className="banner error" role="alert">{ruleDialogError}</p>}
+              <div className="form-actions"><button type="button" className="primary-button" onClick={saveRecurringOverrideRows} disabled={busy || !recurringOverrideRows.length}>Save scheduled changes</button><button type="button" className="soft-button" disabled={busy} onClick={closeRuleEditor}>Cancel</button></div>
+            </div>}
           </SectionCard>
+          </TransactionDialog>}
 
-          <SectionCard title="Recurring schedule" kicker="Projection engine">
-            <div className="rule-list">
+          <SectionCard title="Recurring schedule" kicker="Projection engine" actions={<button type="button" className="primary-button" disabled={busy} onClick={() => { resetRuleEditor(); setRuleDialogTab('details'); setRuleDialogError(''); setRuleDialogOpen(true); }}>Add Rule</button>}>
+            <div className="table-wrap">
+              <table className="data-table recurring-table"><thead><tr><th>Rule</th><th>Direction</th><th>Category</th><th>Amount</th><th>Next occurrence</th><th>Status</th><th>Actions</th></tr></thead><tbody>
               {data.recurringRules.map((rule) => {
                 const preview = getRulePreview(rule, data.recurringOverrides, data.transactions, 3650, 1);
                 return (
-                  <article key={rule.id} className={`rule-card${rule.status === 'paused' ? ' paused' : ''}`}>
-                    <div className="rule-head">
-                      <div>
-                        <h3>{rule.title}</h3>
-                        <p>{describeRecurringRule(rule, accountMap)}</p>
-                      </div>
-                      <div className="rule-price">{formatCurrency(rule.amount)}</div>
-                    </div>
-                    <div className="rule-meta">
-                      <span className={directionClassName(rule.direction)}>{rule.direction}</span>
-                      <span className={rule.status === 'active' ? 'pill success' : 'pill muted'}>{rule.status}</span>
-                      {rule.category ? <span className="pill">{rule.category}</span> : null}
-                      {preview[0] ? (
-                        <span className="pill muted">
-                          Next {formatDateLabel(preview[0].date)} - {formatCurrency(preview[0].amount)}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="card-row-actions">
-                      <button type="button" className="soft-button" onClick={() => openRecurringOverrideModal(rule)}>
-                        Edit
-                      </button>
-                      <button type="button" className="soft-button" onClick={() => editRule(rule)}>
-                        Edit rule details
-                      </button>
-                      <button type="button" className="link-button danger" onClick={() => removeRule(rule.id)}>
-                        Delete
-                      </button>
-                    </div>
-                  </article>
+                  <tr key={rule.id}>
+                    <td><div className="table-primary">{rule.title}</div><div className="table-secondary">{describeRecurringRule(rule, accountMap)}</div></td>
+                    <td><span className={directionClassName(rule.direction)}>{rule.direction}</span></td>
+                    <td>{rule.category || '—'}</td>
+                    <td>{formatCurrency(rule.amount)}</td>
+                    <td>{preview[0] ? <><div>{formatDateLabel(preview[0].date)}</div><div className="table-secondary">{formatCurrency(preview[0].amount)}</div></> : '—'}</td>
+                    <td><span className={rule.status === 'active' ? 'pill success' : 'pill muted'}>{rule.status}</span></td>
+                    <td><div className="card-row-actions"><button type="button" className="link-button" onClick={() => editRule(rule)}>Edit</button><button type="button" className="link-button danger" onClick={() => removeRule(rule.id)}>Delete</button></div></td>
+                  </tr>
                 );
               })}
+              </tbody></table>
               {!data.recurringRules.length ? (
                 <div className="empty-state">
                   No recurring rules yet. Add payroll, rent, debt payments, utilities, or transfers so future months fill in automatically.
@@ -4421,7 +4498,7 @@ export default function App() {
                   <strong>Account roster</strong>
                   <span>Select an account to inspect or edit it.</span>
                 </div>
-                <div className="account-card-grid">
+                <div className="account-card-grid account-roster-grid">
                   {ledgerAccounts.map((account) => {
                     const summary = [...projection.accountSummaries, ...projection.creditAccountSummaries].find((item) => item.id === account.id);
                     return (
@@ -4513,7 +4590,7 @@ export default function App() {
               <div className="budget-toolbar">
                 <div className="budget-month-nav">
                   <button type="button" className="soft-button" aria-label="Previous month" onClick={() => setBudgetMonth((month) => shiftMonthKey(month, -1))}>‹</button>
-                  <input aria-label="Budget month" type="month" value={budgetMonth} onChange={(event) => { if (/^\d{4}-\d{2}$/.test(event.target.value)) setBudgetMonth(event.target.value); }} />
+                  <SafeDateInput aria-label="Budget month" type="month" value={budgetMonth} onChange={setBudgetMonth} />
                   <button type="button" className="soft-button" aria-label="Next month" onClick={() => setBudgetMonth((month) => shiftMonthKey(month, 1))}>›</button>
                 </div>
                 <span className="budget-mode-chip">{data.budgetPreferences?.mode === 'envelope' ? 'Envelope' : 'Tracking'} method</span>
@@ -4549,7 +4626,7 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'connections' && <div className="content-grid">
+      {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'connections' && <div className="content-grid accounts-connection-grid">
           <PlaidBankPanel householdId={activeHousehold?.id} accounts={ledgerAccounts} selectedAccount={selectedAccount} plaidState={plaidState} connectRequest={plaidConnectRequest} onConnectHandled={() => setPlaidConnectRequest(0)} onCreateAccount={createAccountFromPlaid} onLedgerChange={loadWorkspace} onPlaidChange={setPlaidState} />
           <SectionCard title="Bank connections" kicker="SimpleFIN · powered by the Actual Budget integration model">
             <p className="budget-help">Use <a href="https://bridge.simplefin.org/simplefin/create" target="_blank" rel="noreferrer">SimpleFIN Bridge</a> to create a setup token, then paste it below. Bank credentials stay encrypted on the CashMap server. Linked accounts import into your existing ledger.</p>
@@ -4567,8 +4644,10 @@ export default function App() {
       </div>}
 
       {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'reconcile' ? (
-        <div className="content-grid split">
-          <SectionCard title="Reconcile Account" kicker="Tie your ledger to a statement balance">
+        <div className="content-grid">
+          {reconciliationDialogOpen && <TransactionDialog busy={busy} onClose={closeReconciliationEditor} label="Reconciliation entry">
+          <SectionCard title="Reconcile Account" kicker="Tie your ledger to a statement balance" actions={<button type="button" className="soft-button" disabled={busy} onClick={closeReconciliationEditor}>Close</button>}>
+            <div className="reconcile-dialog-content">
             <form className="form-grid" onSubmit={saveReconciliation}>
               <Field label="Account">
                 <select
@@ -4640,13 +4719,14 @@ export default function App() {
                 <button type="submit" className="primary-button" disabled={busy || !reconciliationDraft.accountId}>
                   Save reconciliation
                 </button>
-                <button type="button" className="soft-button" onClick={resetReconciliationEditor}>
-                  Reset
+                <button type="button" className="soft-button" disabled={busy} onClick={closeReconciliationEditor}>
+                  Cancel
                 </button>
               </div>
             </form>
-            <div className="table-wrap">
-              <table className="data-table">
+            {reconciliationDialogError && <p className="banner error" role="alert">{reconciliationDialogError}</p>}
+            <div className="table-wrap reconciliation-candidates-wrap">
+              <table className="data-table accounts-reconciliation-table reconciliation-candidates-table">
                 <thead>
                   <tr>
                     <th>Clear</th>
@@ -4681,11 +4761,13 @@ export default function App() {
                 <div className="empty-state">No unreconciled actual transactions fall within this statement window.</div>
               ) : null}
             </div>
+            </div>
           </SectionCard>
+          </TransactionDialog>}
 
-          <SectionCard title="Reconciliation history" kicker="Saved statement tie-outs">
-            <div className="table-wrap">
-              <table className="data-table">
+          <SectionCard title="Reconciliation history" kicker="Saved statement tie-outs" actions={<button type="button" className="primary-button" disabled={busy} onClick={() => { resetReconciliationEditor(); setReconciliationDialogError(''); setReconciliationDialogOpen(true); }}>Add Reconciliation</button>}>
+            <div className="table-wrap reconciliation-history-wrap">
+              <table className="data-table accounts-reconciliation-table reconciliation-history-table">
                 <thead>
                   <tr>
                     <th>Date</th>
@@ -5634,91 +5716,7 @@ export default function App() {
         </div>
       ) : null}
 
-      {recurringModalRule ? (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="recurring-override-title">
-          <section className="settings-modal panel settings-modal-wide">
-            <div className="panel-head">
-              <div>
-                <div className="kicker">Recurring Overrides</div>
-                <h2 id="recurring-override-title">{recurringModalRule.title}</h2>
-                <p className="auth-copy">{describeRecurringRule(recurringModalRule, accountMap)}</p>
-              </div>
-              <button type="button" className="soft-button" onClick={closeRecurringOverrideModal}>
-                Close
-              </button>
-            </div>
-            <div className="table-wrap">
-              <table className="data-table recurring-override-table">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Base amount</th>
-                    <th>Override amount</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {recurringOverrideRows.map((row) => {
-                    const changed = Math.abs(parseCurrencyInput(row.amount) - parseCurrencyInput(row.originalAmount)) >= 0.005;
-                    return (
-                      <tr key={row.rowId}>
-                        <td>
-                          <div className="table-primary">{formatDateLabel(row.occurrenceDate)}</div>
-                          {row.overrideId ? <div className="table-secondary">Saved override</div> : null}
-                        </td>
-                        <td>{formatCurrency(parseCurrencyInput(row.originalAmount))}</td>
-                        <td>
-                          <input
-                            value={row.amount}
-                            onChange={(event) => updateRecurringOverrideRow(row.rowId, { amount: event.target.value })}
-                            onBlur={() => updateRecurringOverrideRow(row.rowId, { amount: formatCurrencyInput(row.amount) })}
-                          />
-                        </td>
-                        <td>
-                          <span className={changed ? 'pill warning' : 'pill muted'}>
-                            {changed ? 'override' : 'base rule'}
-                          </span>
-                        </td>
-                        <td>
-                          <button
-                            type="button"
-                            className="link-button"
-                            onClick={() => updateRecurringOverrideRow(row.rowId, { amount: row.originalAmount })}
-                          >
-                            Reset
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              {!recurringOverrideRows.length ? (
-                <div className="empty-state">No future transactions are available for this rule.</div>
-              ) : null}
-            </div>
-            <div className="form-actions">
-              <button type="button" className="primary-button" onClick={saveRecurringOverrideRows} disabled={busy || !recurringOverrideRows.length}>
-                Save overrides
-              </button>
-              <button
-                type="button"
-                className="soft-button"
-                onClick={() => {
-                  closeRecurringOverrideModal();
-                  editRule(recurringModalRule);
-                }}
-              >
-                Edit rule details
-              </button>
-              <button type="button" className="soft-button" onClick={closeRecurringOverrideModal}>
-                Cancel
-              </button>
-            </div>
-          </section>
-        </div>
-      ) : null}
+
 
     </div>
   );

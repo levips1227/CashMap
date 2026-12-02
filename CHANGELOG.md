@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+## 1.10.4
+
+- Prevent incomplete projection dates and budget months from crashing the page while typing.
+- Suggest exact-date, exact-amount transaction matches even when Plaid labels a payroll deposit as a transfer, while leaving same-day ambiguity for review.
+- Move recurring rule and reconciliation entry into dialogs and display recurring rules in a compact ledger-style table.
+- Combine recurring-rule details and scheduled transaction editing into tabs in one editor.
+- Make Overview and Accounts layouts adapt to the available screen width, including the reconciliation tables.
+
 ## 1.10.3
 
 - Sync Plaid transactions only for mapped accounts using separate account cursors; hide previously staged activity for unmapped accounts without deleting it.

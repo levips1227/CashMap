@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { budgetApi } from '../api';
 import { formatCurrency } from '../budgetEngine';
-import { normalizeMerchant, suggestCategory } from './plaidSuggestions';
+import { suggestCategory } from './plaidSuggestions';
+import { suggestMatches } from './plaidMatching';
 import { planBulkReviews } from './plaidBulkReview';
 import { filterAndSortReviews } from './reviewList';
 
@@ -15,19 +16,11 @@ function matches(entry, item) {
 function candidatesFor(item, items, transactions) {
   return transactions.filter((entry) => matches(entry, item) && !entry.bankExternalId && !items.some((other) => other.id !== item.id && other.matchedTransactionId === entry.id && other.externalAccountId === item.externalAccountId && other.workflow === 'matched'));
 }
-function isSuggested(entry, item) {
-  return Math.abs(Date.parse(`${entry.date}T00:00:00Z`) - Date.parse(`${item.date}T00:00:00Z`)) <= 30 * 86400000;
-}
 function decisionFor(item, items, transactions, categories, drafts) {
   const candidates = candidatesFor(item, items, transactions);
-  const transferLike = /^(TRANSFER_|LOAN_PAYMENTS)/.test(item.plaidCategory || '');
-  const suggested = candidates.filter((entry) => isSuggested(entry, item) && (!transferLike || entry.direction === 'transfer')).sort((a, b) => {
-    const sameName = (entry) => normalizeMerchant(entry.title) === normalizeMerchant(item.title) ? 1 : 0;
-    return sameName(b) - sameName(a) || Math.abs(Date.parse(a.date) - Date.parse(item.date)) - Math.abs(Date.parse(b.date) - Date.parse(item.date));
-  });
+  const { suggested, confidentMatch } = suggestMatches(item, candidates);
   const suggestion = suggestCategory(item, transactions, categories);
   const draft = drafts[item.id] || {};
-  const confidentMatch = suggested.length === 1 && normalizeMerchant(suggested[0].title) === normalizeMerchant(item.title) ? String(suggested[0].id) : '';
   return { candidates, suggested, suggestion: draft.categoryEdited ? { category:'', source:'' } : suggestion, mode: draft.mode ?? (suggested.length ? 'match' : 'category'), category: draft.category ?? suggestion.category, matchId: draft.matchId ?? confidentMatch, otherAccount: draft.otherAccount || '' };
 }
 

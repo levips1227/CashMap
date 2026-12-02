@@ -50,15 +50,18 @@ export function formatCurrencyCompact(value) {
 }
 
 export function formatDateLabel(dayKey) {
-  return dateFormatter.format(toUtcDate(dayKey));
+  const date = toUtcDate(dayKey);
+  return Number.isNaN(date.getTime()) ? '—' : dateFormatter.format(date);
 }
 
 export function formatShortDate(dayKey) {
-  return shortDateFormatter.format(toUtcDate(dayKey));
+  const date = toUtcDate(dayKey);
+  return Number.isNaN(date.getTime()) ? '—' : shortDateFormatter.format(date);
 }
 
 export function formatMonthLabel(dayKey) {
-  return monthFormatter.format(toUtcDate(dayKey));
+  const date = toUtcDate(dayKey);
+  return Number.isNaN(date.getTime()) ? '—' : monthFormatter.format(date);
 }
 
 export function getTodayKey() {
