@@ -110,7 +110,8 @@ try {
   assert.equal(savedCredit.statementDate, '2026-01-04');
   const updateCredit = await fetch(`${base}/api/transactions/${savedCredit.id}`, { method:'PUT', headers, body:JSON.stringify({ ...savedCredit, title:'Updated credit' }) });
   assert.equal(updateCredit.status, 200, await updateCredit.clone().text());
-  assert.equal((await updateCredit.json()).transaction.statementCreditAllocation, 'current');
+  const updatedCredit = (await updateCredit.json()).transaction;
+  assert.equal(updatedCredit.statementCreditAllocation, 'current');
   const resetCredit = await fetch(`${base}/api/transactions/${savedCredit.id}`, { method:'PUT', headers, body:JSON.stringify({ ...savedCredit, statementDate:null }) });
   assert.equal(resetCredit.status, 200, await resetCredit.clone().text());
   assert.equal((await resetCredit.json()).transaction.statementDate, null);

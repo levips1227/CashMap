@@ -121,6 +121,26 @@ export function applyPlaidUpdates(db, householdId, connectionId, expectedCursor,
 export function updatePlaidConnection(db, householdId, id, patch) {
   return mutate(db, (state) => { const connection = requireConnection(state, householdId, id); Object.assign(connection, copy(patch), { updatedAt: now() }); return { id: connection.id }; });
 }
+export function savePlaidRecurringStreams(db, householdId, id, streams) {
+  return mutate(db, (state) => {
+    const connection = requireConnection(state, householdId, id);
+    if (connection.disconnected) throw new PlaidReviewError('This bank connection is disconnected.');
+    const previous = connection.recurringStreams || [];
+    const next = streams.map((stream) => ({ ...stream, workflow: previous.find((item) => item.streamId === stream.streamId)?.workflow || 'review' }));
+    connection.recurringStreams = [...next, ...previous.filter((item) => item.workflow !== 'review' && !next.some((stream) => stream.streamId === item.streamId))];
+    connection.recurringUpdatedAt = now();
+    return { count: next.length };
+  });
+}
+export function setPlaidRecurringWorkflow(db, householdId, id, streamId, workflow) {
+  return mutate(db, (state) => {
+    const connection = requireConnection(state, householdId, id);
+    const stream = (connection.recurringStreams || []).find((item) => item.streamId === streamId);
+    if (!stream || !['review', 'ignored', 'created'].includes(workflow)) throw new PlaidReviewError('Recurring suggestion was not found.');
+    stream.workflow = workflow;
+    return { ok: true };
+  });
+}
 export function deletePlaidLinkedTransaction(db, householdId, transactionId) {
   return mutate(db, (state) => {
     const transaction = state.transactions.find((entry) => entry.householdId === householdId && entry.id === Number(transactionId));
@@ -180,8 +200,10 @@ export function resolvePlaidItem(db, householdId, connectionId, itemId, action, 
         if (other.openingBalanceDate && item.date < other.openingBalanceDate) throw new PlaidReviewError('This item predates the other account opening balance.');
         direction = 'transfer'; sourceId = item.direction === 'expense' ? accountId : other.id; destinationId = item.direction === 'expense' ? other.id : accountId;
       }
+      const allocation = input.statementCreditAllocation ?? 'previous';
+      if (!['previous', 'current'].includes(allocation)) throw new PlaidReviewError('Choose a valid credit statement allocation.');
       const id = state.counters.transactions++;
-      transaction = { id, householdId, date: item.date, title: String(input.title ?? item.title).trim().slice(0, 250) || item.title, amount: item.amount, direction, status: item.pending ? 'projected' : 'cleared', accountId: sourceId, toAccountId: destinationId, category: direction === 'transfer' ? '' : String(input.category || '').trim().slice(0, 120), notes: 'Imported from Plaid', recurringRuleId: null, occurrenceKey: '', clearedOn: item.pending ? null : item.date, reconciliationId: null, createdAt: now(), updatedAt: now() };
+      transaction = { id, householdId, date: item.date, title: String(input.title ?? item.title).trim().slice(0, 250) || item.title, amount: item.amount, direction, status: item.pending ? 'projected' : 'cleared', accountId: sourceId, toAccountId: destinationId, category: direction === 'transfer' ? '' : String(input.category || '').trim().slice(0, 120), statementCreditAllocation: allocation, notes: 'Imported from Plaid', recurringRuleId: null, occurrenceKey: '', clearedOn: item.pending ? null : item.date, reconciliationId: null, createdAt: now(), updatedAt: now() };
       state.transactions.push(transaction);
     } else throw new PlaidReviewError('Choose match, create, transfer, or ignore.');
     if (!item.pending && transaction.status !== 'cleared') { transaction.status = 'cleared'; transaction.clearedOn = item.date; transaction.updatedAt = now(); }

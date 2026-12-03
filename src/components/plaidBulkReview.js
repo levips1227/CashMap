@@ -16,7 +16,8 @@ export function planBulkReviews(planned, categories) {
       else payload = { action:'transfer', otherAccountId:Number(decision.otherAccount), title };
     } else if (/^(TRANSFER_|LOAN_PAYMENTS)/.test(item.plaidCategory || '')) error = 'Possible transfer or loan payment; review individually.';
     else if (!categories.includes(decision.category)) error = 'Choose a category.';
-    else payload = { action:'create', category:decision.category, title };
+    else if (decision.isCardCredit && !['current', 'previous'].includes(decision.creditAllocation)) error = 'Choose which statement receives the credit.';
+    else payload = { action:'create', category:decision.category, title, ...(decision.isCardCredit ? { statementCreditAllocation:decision.creditAllocation } : {}) };
     return { item, payload, error };
   });
 }

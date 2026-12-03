@@ -39,6 +39,8 @@ import LegacyLoanManager from './LegacyLoanManager';
 import MobileTransactionLedger from './components/MobileTransactionLedger';
 import PlaidBankPanel from './components/PlaidBankPanel';
 import PlaidReview from './components/PlaidReview';
+import PlaidRecurringReview from './components/PlaidRecurringReview';
+import { suggestCreditAllocation } from './components/plaidSuggestions';
 import CreditStatementReview from './components/CreditStatementReview';
 import SafeDateInput from './components/SafeDateInput';
 import ActualBudgetTable from './components/budget/ActualBudgetTable';
@@ -202,6 +204,7 @@ function getDefaultTransactionDraft(accounts = []) {
     toAccountId: secondary,
     category: '',
     statementCreditAllocation: 'previous',
+    creditAllocationEdited: false,
     statementDate: '',
     notes: '',
     recurringRuleId: null,
@@ -386,8 +389,10 @@ async function buildImportedTransactionsFromWorkbook(file, accounts) {
 }
 
 function buildTransactionPayload(draft) {
+  const { creditAllocationEdited, ...transaction } = draft;
+  void creditAllocationEdited;
   return {
-    ...draft,
+    ...transaction,
     amount: Number(draft.amount || 0),
     accountId: Number(draft.accountId),
     toAccountId: draft.direction === 'transfer' && draft.toAccountId
@@ -409,6 +414,7 @@ function buildTransactionDraftFromEntry(entry, statusOverride = entry.status) {
     toAccountId: entry.toAccountId || '',
     category: entry.category || '',
     statementCreditAllocation: entry.statementCreditAllocation || 'previous',
+    creditAllocationEdited: false,
     statementDate: entry.statementDate || '',
     notes: entry.notes || '',
     recurringRuleId: entry.recurringRuleId || null,
@@ -1133,6 +1139,7 @@ export default function App() {
   const [transactionsSection, setTransactionsSection] = useState(() => ['ledger', 'review', 'recurring'].includes(initialPosition.current.transactionsSection) ? initialPosition.current.transactionsSection : 'ledger');
   const [reviewAccountFilter, setReviewAccountFilter] = useState('all');
   const [plaidState, setPlaidState] = useState(null);
+  const [recurringSuggestion, setRecurringSuggestion] = useState(null);
   const [ledgerScope, setLedgerScope] = useState(() => initialPosition.current.ledgerScope || 'all');
   const [accountsSection, setAccountsSection] = useState(() => ['accounts', 'connections', 'reconcile'].includes(initialPosition.current.accountsSection) ? initialPosition.current.accountsSection : 'accounts');
   const [accountDialogOpen, setAccountDialogOpen] = useState(false);
@@ -2407,7 +2414,22 @@ export default function App() {
 
   function resetRuleEditor() {
     setEditingRuleId(null);
+    setRecurringSuggestion(null);
     setRuleDraft(getDefaultRuleDraft(activeLedgerAccounts));
+  }
+
+  function createRuleFromSuggestion(stream, accountId, category) {
+    resetRuleEditor();
+    const frequency = { WEEKLY: ['week', 1], BIWEEKLY: ['week', 2], MONTHLY: ['month', 1], ANNUALLY: ['month', 12] }[stream.frequency];
+    const today = getTodayKey();
+    const startsOn = stream.nextDate && stream.nextDate >= today ? stream.nextDate : today;
+    const date = new Date(`${startsOn}T00:00:00Z`);
+    setRuleDraft({ ...getDefaultRuleDraft(activeLedgerAccounts), title: stream.description, amount: String(stream.amount), direction: stream.direction, accountId, category, startsOn, weekday: String(date.getUTCDay()), monthDay: String(date.getUTCDate()), frequencyUnit: frequency?.[0] || 'month', frequencyInterval: String(frequency?.[1] || 1) });
+    setRecurringSuggestion({ connectionId: stream.connection.id, streamId: stream.streamId });
+    setRuleDialogTab('details');
+    setRuleDialogError(frequency ? '' : 'Plaid could not provide a supported schedule. Please choose the frequency and start date.');
+    setRuleDetailsDirty(false);
+    setRuleDialogOpen(true);
   }
 
   function closeRuleEditor() {
@@ -2544,6 +2566,12 @@ export default function App() {
     resetTransactionEditor();
   }
 
+  function suggestedManualCredit(draft) {
+    const isCredit = ledgerAccounts.some((account) => account.id === Number(draft.accountId) && account.trackingType === 'credit');
+    if (editingTransactionId || draft.recurringRuleId || draft.statementDate || draft.creditAllocationEdited || !isCredit || draft.direction !== 'income') return { allocation:'', source:'' };
+    return suggestCreditAllocation({ title:draft.title, direction:'income', accountId:Number(draft.accountId) }, data.transactions, plaidState?.items || []);
+  }
+
   async function saveTransaction(event) {
     event.preventDefault();
     if (busy) return;
@@ -2552,6 +2580,9 @@ export default function App() {
     try {
       const savingGeneratedOccurrence = isEditingGeneratedOccurrence;
       const payload = buildTransactionPayload(transactionDraft);
+      const creditSuggestion = suggestedManualCredit(transactionDraft);
+      if (creditSuggestion.source === 'Conflicting history') throw new Error('Previous credit choices differ. Choose which statement receives this credit.');
+      if (creditSuggestion.source === 'History') { payload.statementCreditAllocation = creditSuggestion.allocation; }
       if (editingTransactionId) {
         await budgetApi.updateTransaction(editingTransactionId, payload);
         setSuccess('Transaction updated.');
@@ -2667,6 +2698,12 @@ export default function App() {
       } else {
         await budgetApi.createRecurringRule(payload);
         setSuccess('Recurring rule created.');
+        if (recurringSuggestion) {
+          try {
+            await budgetApi.setPlaidRecurringWorkflow(recurringSuggestion.connectionId, recurringSuggestion.streamId, 'created');
+            setPlaidState(await budgetApi.getPlaid());
+          } catch { setSuccess('Recurring rule created, but the suggestion could not be removed. You can ignore it manually.'); }
+        }
       }
       closeRuleEditor();
       await loadWorkspace();
@@ -2817,7 +2854,7 @@ export default function App() {
   }
 
   async function applyBudgetMonthAction(month, action, selectedRow = null) {
-    const labels = { copy: "copy the previous month's budgets", zero: 'set all category budgets to zero', 3: 'use the previous 3 months of cleared activity', 6: 'use the previous 6 months of cleared activity', 12: 'use the previous 12 months of cleared activity' };
+    const labels = { copy: "copy the previous month's budgets", actual: "copy the previous month's actual activity", zero: 'set all category budgets to zero', 3: 'use the previous 3 months of cleared activity', 6: 'use the previous 6 months of cleared activity', 9: 'use the previous 9 months of cleared activity', 12: 'use the previous 12 months of cleared activity' };
     if (!window.confirm(`For ${formatMonthLabel(`${month}-01`)}${selectedRow ? `, ${selectedRow.category}` : ''}, ${labels[action]}? This replaces ${selectedRow ? 'the category amount' : "that month's category amounts"}.`)) return;
     try {
       const save = async () => {
@@ -3332,6 +3369,8 @@ export default function App() {
   const chartAccounts = selectedAccountFilter === 'all'
     ? activeCashAccounts.slice(0, 4)
     : activeCashAccounts.filter((account) => account.id === selectedAccountFilter);
+  const manualCreditSuggestion = suggestedManualCredit(transactionDraft);
+  const manualCreditAllocation = manualCreditSuggestion.source === 'Conflicting history' ? '' : (manualCreditSuggestion.allocation || transactionDraft.statementCreditAllocation || 'previous');
   const transactionFields = (
     <form className="form-grid transaction-fields" onSubmit={saveTransaction} tabIndex={-1} aria-label="Add transaction">
       <Field label="Date">
@@ -3409,7 +3448,7 @@ export default function App() {
         />
       </Field>
       {transactionDraft.direction !== 'transfer' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <Field label="Statement activity date" hint="Optional. Places this transaction in that statement cycle without changing the ledger date or account balance. For credits, it overrides the allocation choice."><input type="date" value={transactionDraft.statementDate || ''} onChange={(event) => setTransactionDraft((current) => ({ ...current, statementDate: event.target.value }))} /></Field>}
-      {transactionDraft.direction === 'income' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <Field label="Apply card credit to" hint="Check the card issuer: some credits after a closing date apply to the new statement instead of reducing the prior payment."><select disabled={Boolean(transactionDraft.statementDate)} value={transactionDraft.statementDate ? 'date' : (transactionDraft.statementCreditAllocation || 'previous')} onChange={(event) => setTransactionDraft((current) => ({ ...current, statementCreditAllocation: event.target.value }))}><option value="date" disabled>Use statement activity date</option><option value="previous">Previous statement payment</option><option value="current">Current statement</option></select></Field>}
+      {transactionDraft.direction === 'income' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <Field label="Apply card credit to" hint="Check the card issuer: some credits after a closing date apply to the new statement instead of reducing the prior payment."><select required disabled={Boolean(transactionDraft.statementDate)} value={transactionDraft.statementDate ? 'date' : manualCreditAllocation} onChange={(event) => setTransactionDraft((current) => ({ ...current, statementCreditAllocation: event.target.value, creditAllocationEdited: true }))}><option value="" disabled>Choose statement</option><option value="date" disabled>Use statement activity date</option><option value="previous">Previous statement payment</option><option value="current">Current statement</option></select>{manualCreditSuggestion.source && <small className="field-hint">{manualCreditSuggestion.source === 'History' ? 'Suggested from credit history.' : 'Previous choices differ; choose a statement.'}</small>}</Field>}
       <Field label="Notes" className="transaction-field-wide" hint="Optional context like statement memo or why it differs from budget.">
         <textarea
           rows="3"
@@ -3442,7 +3481,7 @@ export default function App() {
     date: <input aria-label="Date" type="date" required value={transactionDraft.date} onChange={(event) => editField('date', event.target.value)} />,
     title: <input className="ledger-edit-title" aria-label="Title" required value={transactionDraft.title} onChange={(event) => editField('title', event.target.value)} />,
     category: <input aria-label="Category" placeholder="Category" value={transactionDraft.category} onChange={(event) => editField('category', event.target.value)} />,
-    notes: <><input aria-label="Notes" placeholder="Notes" value={transactionDraft.notes} onChange={(event) => editField('notes', event.target.value)} />{transactionDraft.direction !== 'transfer' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <label>Statement activity date <input type="date" aria-label="Statement activity date" title="Optional: changes the statement cycle only, not the ledger date or account balance. For credits, it overrides the allocation choice." value={transactionDraft.statementDate || ''} onChange={(event) => editField('statementDate', event.target.value)} /></label>}{transactionDraft.direction === 'income' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <label>Credit applies to<select aria-label="Credit applies to" disabled={Boolean(transactionDraft.statementDate)} value={transactionDraft.statementDate ? 'date' : (transactionDraft.statementCreditAllocation || 'previous')} onChange={(event) => editField('statementCreditAllocation', event.target.value)}><option value="date" disabled>Use statement activity date</option><option value="previous">Previous statement payment</option><option value="current">Current statement</option></select></label>}</>,
+    notes: <><input aria-label="Notes" placeholder="Notes" value={transactionDraft.notes} onChange={(event) => editField('notes', event.target.value)} />{transactionDraft.direction !== 'transfer' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <label>Statement activity date <input type="date" aria-label="Statement activity date" title="Optional: changes the statement cycle only, not the ledger date or account balance. For credits, it overrides the allocation choice." value={transactionDraft.statementDate || ''} onChange={(event) => editField('statementDate', event.target.value)} /></label>}{transactionDraft.direction === 'income' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <label>Credit applies to<select aria-label="Credit applies to" disabled={Boolean(transactionDraft.statementDate)} value={transactionDraft.statementDate ? 'date' : (transactionDraft.statementCreditAllocation || 'previous')} onChange={(event) => setTransactionDraft((draft) => ({ ...draft, statementCreditAllocation:event.target.value, creditAllocationEdited:true }))}><option value="date" disabled>Use statement activity date</option><option value="previous">Previous statement payment</option><option value="current">Current statement</option></select></label>}</>,
     amount: <input aria-label="Amount" type="number" required inputMode="decimal" min="0" step="0.01" value={transactionDraft.amount} onChange={(event) => editField('amount', event.target.value)} />,
     direction: <select aria-label="Direction" value={transactionDraft.direction} onChange={(event) => editField('direction', event.target.value)}>{lookups.ruleDirections.map((direction) => <option key={direction} value={direction.toLowerCase()}>{direction}</option>)}</select>,
     status: <select aria-label="Status" value={transactionDraft.status} onChange={(event) => editField('status', event.target.value)}>{lookups.statuses.map((status) => <option key={status} value={status.toLowerCase()}>{status}</option>)}</select>,
@@ -3757,7 +3796,7 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'transactions' && <SectionNavigation label="Transactions sections" value={transactionsSection} onChange={setTransactionsSection} options={[["ledger", "Ledger"], ["review", `Review Transactions (${plaidReviewCount + simplefinReviewCount})`], ["recurring", "Recurring Payments"]]} />}
+      {hasActiveHousehold && activeView === 'transactions' && <SectionNavigation label="Transactions sections" value={transactionsSection} onChange={setTransactionsSection} options={[["ledger", "Ledger"], ["review", `Review Transactions (${plaidReviewCount + simplefinReviewCount})`], ["recurring", "Recurring Transactions"]]} />}
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} />}
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && simplefinReviewCount > 0 && <section className="panel">{(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review' && (reviewAccountFilter === 'all' || Number(item.accountId) === Number(reviewAccountFilter))).map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}</section>}
       {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Account Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
@@ -3766,7 +3805,7 @@ export default function App() {
         <div className="content-grid transactions-page">
           {transactionDialogOpen && <TransactionDialog busy={busy} onClose={closeTransactionEditor}>
           <SectionCard
-            title={transactionEntryMode === 'batch' ? 'Batch Transaction Entry' : 'Add Transaction'}
+            title={editingTransactionId ? 'Edit Transaction' : transactionEntryMode === 'batch' ? 'Batch Transaction Entry' : 'Add Transaction'}
             kicker={transactionEntryMode === 'batch' ? 'Save several rows together' : 'Manual Entry'}
             actions={(
               <div className="entry-mode-toggle">
@@ -4338,6 +4377,10 @@ export default function App() {
             </div>
           </SectionCard>
 
+          <SectionCard title="Recurring transaction suggestions" kicker="Bank activity">
+            <PlaidRecurringReview plaidState={plaidState} accounts={ledgerAccounts} transactions={data.transactions} onChange={setPlaidState} onCreate={createRuleFromSuggestion} />
+          </SectionCard>
+
           {overrideDraft?.__legacyPanel ? (
           <SectionCard
             title="Occurrence overrides"
@@ -4777,8 +4820,9 @@ export default function App() {
                       <strong>{formatMonthLabel(`${month}-01`)}</strong>
                       <details className="budget-month-menu"><summary aria-label={`Actions for ${month}`}>&#8942;</summary><div>
                         <button type="button" onClick={() => applyBudgetMonthAction(month, 'copy')}>Copy last month&apos;s budget</button>
+                        <button type="button" onClick={() => applyBudgetMonthAction(month, 'actual')}>Copy last month&apos;s actual</button>
                         <button type="button" onClick={() => applyBudgetMonthAction(month, 'zero')}>Set budgets to zero</button>
-                        {[3, 6, 12].map((count) => <button type="button" key={count} onClick={() => applyBudgetMonthAction(month, count)}>Set budgets to {count} month average</button>)}
+                        {[3, 6, 9, 12].map((count) => <button type="button" key={count} onClick={() => applyBudgetMonthAction(month, count)}>Set budgets to {count}-month actual average</button>)}
                       </div></details>
                       <div className="budget-summary-totals"><div><span>&#9679; &nbsp;Income</span><b>{formatCurrency(insights.totals.actualIncome)} <i>of {formatCurrency(insights.totals.budgetedIncome)}</i></b></div><div><span>&#9679; &nbsp;Expenses</span><b>{formatCurrency(insights.totals.actualExpenses)} <i>of {formatCurrency(insights.totals.budgetedExpenses)}</i></b></div></div>
                       <div className="budget-to-budget"><span>Projected savings:</span><b className={savings < 0 ? 'budget-negative' : ''}>{formatCurrency(savings)}</b></div>
@@ -4976,7 +5020,7 @@ export default function App() {
       ) : null}
 
       <AppFooter />
-      {creditForecastDetail && <CreditForecastDetails entry={creditForecastDetail} onClose={() => setCreditForecastDetail(null)} onEditAccount={(account) => { setCreditForecastDetail(null); if (account) editAccount(account); }} onEditEntry={(item) => { setCreditForecastDetail(null); editTransaction(item); }} />}
+      {creditForecastDetail && <CreditForecastDetails entry={creditForecastDetail} onClose={() => setCreditForecastDetail(null)} onEditAccount={(account) => { setCreditForecastDetail(null); if (account) editAccount(account); }} onEditEntry={(item) => { setCreditForecastDetail(null); editTransaction(item); setInlineTransactionKey(null); setTransactionDialogOpen(true); }} />}
 
       {settingsOpen ? (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title" onFocusCapture={(event) => { if (event.target.closest('form')) rememberInitialField(settingsInitialFields.current, event.target); }} onClick={(event) => { if (event.target === event.currentTarget) closeSettings(); }} onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeSettings(); } }}>

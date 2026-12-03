@@ -47,3 +47,30 @@ export function suggestCategory(item, transactions, categories) {
   }
   return { category: '', source: '' };
 }
+
+// Learn from recorded allocations on the same card, and require a choice
+// when previous transactions have used both statement allocations.
+export function suggestCreditAllocation(item, transactions, items = []) {
+  if (item.direction !== 'income' || !item.accountId) return { allocation:'', source:'' };
+  const merchant = normalizeMerchant(item.title);
+  if (!merchant || merchant === 'bank transaction') return { allocation:'', source:'' };
+  const choices = new Set();
+  const bankNamesByTransaction = new Map();
+  for (const link of items) {
+    if (!link.matchedTransactionId || link.accountId !== item.accountId || link.workflow === 'superseded') continue;
+    const names = bankNamesByTransaction.get(link.matchedTransactionId) || [];
+    names.push(link.title);
+    bankNamesByTransaction.set(link.matchedTransactionId, names);
+  }
+  for (const entry of transactions) {
+    if (entry.accountId !== item.accountId || entry.direction !== 'income' || entry.status === 'projected' || entry.statementDate) continue;
+    const allocation = entry.statementCreditAllocation;
+    if (!['current', 'previous'].includes(allocation)) continue;
+    const bankNames = bankNamesByTransaction.get(entry.id) || [];
+    if (![entry.title, ...bankNames].some((name) => normalizeMerchant(name) === merchant)) continue;
+    choices.add(allocation);
+  }
+  if (choices.size === 1) return { allocation:[...choices][0], source:'History' };
+  if (choices.size > 1) return { allocation:'', source:'Conflicting history' };
+  return { allocation:'', source:'' };
+}

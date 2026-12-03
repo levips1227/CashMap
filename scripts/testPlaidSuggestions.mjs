@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { suggestCategory } from '../src/components/plaidSuggestions.js';
+import { suggestCategory, suggestCreditAllocation } from '../src/components/plaidSuggestions.js';
 import { applyPlaidUpdates, resolvePlaidItem, assertPlaidInstitutionAvailable } from '../server/plaidStore.js';
 import { planBulkReviews } from '../src/components/plaidBulkReview.js';
 
@@ -28,6 +28,28 @@ test('transfer and loan categories do not get expense suggestions', () => {
 test('history only includes the same direction, posted categories and available categories', () => {
   assert.equal(suggestCategory({ ...item, plaidCategory:'' }, [tx(item.title, 'Groceries', { direction:'income' }), tx(item.title, 'Dining', { status:'projected' }), tx(item.title, 'Deleted')], categories).category, '');
 });
+test('credit allocation learns recorded choices for the same card and bank name', () => {
+  const credit = { title:'PLATINUM RESY CREDIT', direction:'income', accountId:2 };
+  const history = [{ id:10, title:'Renamed reward', direction:'income', accountId:2, status:'cleared', statementCreditAllocation:'current' }];
+  const links = [{ matchedTransactionId:10, accountId:2, workflow:'matched', title:'Platinum Resy Credit' }];
+  assert.deepEqual(suggestCreditAllocation(credit, history, links), { allocation:'current', source:'History' });
+  assert.equal(suggestCreditAllocation({ ...credit, accountId:3 }, history, links).allocation, '');
+  assert.equal(suggestCreditAllocation(credit, [{ ...history[0], status:'projected' }], links).allocation, '');
+  assert.equal(suggestCreditAllocation(credit, [{ ...history[0], statementDate:'2026-11-20' }], links).allocation, '');
+  assert.equal(suggestCreditAllocation(credit, [{ ...history[0], statementCreditAllocation:'previous' }], links).allocation, 'previous');
+  assert.deepEqual(suggestCreditAllocation(credit, [...history, { ...history[0], id:11, title:'Platinum Resy Credit', statementCreditAllocation:'previous' }], links), { allocation:'', source:'Conflicting history' });
+});
+
+test('bulk posting preserves a suggested credit allocation and rejects unresolved conflicts', () => {
+  const item = { id:1, accountId:2, workflow:'review', title:'Reward', direction:'income' };
+  const choice = { mode:'category', category:'Dining', isCardCredit:true, creditAllocation:'current', creditAllocationExplicit:true };
+  const [posted] = planBulkReviews([{ item, decision:choice }], categories);
+  assert.equal(posted.payload.statementCreditAllocation, 'current');
+  const [conflict] = planBulkReviews([{ item, decision:{ ...choice, creditAllocation:'' } }], categories);
+  assert.match(conflict.error, /Choose which statement/);
+  assert.equal(conflict.payload, undefined);
+});
+
 test('sync preserves detailed category in the isolated store', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'cashmap-plaid-category-'));
   try {

@@ -74,3 +74,10 @@ test('an ignored changed pending match remains ignored when the posted item arri
   resolvePlaidItem(db, 1, 1, 2, 'restore');
   assert.equal(db.state.plaidImportItems[1].workflow, 'changed');
 }));
+
+test('posting a card credit preserves its chosen allocation as history', () => withDb(db => {
+  sync(db, [raw('resy', { account_id:'card', amount:-50, name:'Platinum Resy Credit' })]);
+  resolvePlaidItem(db, 1, 1, 1, 'create', { category:'Dining', statementCreditAllocation:'current' });
+  const transaction = db.state.transactions.find((item) => item.id === 2);
+  assert.equal(transaction.statementCreditAllocation, 'current');
+}));

@@ -20,5 +20,10 @@ try {
   assert.match(html, /Remove its saved reconciliation before moving/);
   assert.match(html, /2026-10-23/);
   assert.match(html, /Save period dates for forecasts/);
+  assert.match(html, /Close statement review/);
+  const closed = renderToStaticMarkup(React.createElement(Review, {accounts, transactions}));
+  assert.match(closed, /Review a statement<\/button>/);
+  assert.doesNotMatch(closed, /Statement opening balance/);
+
   console.log('Credit statement review rendering checks passed.');
 } finally { await rm(directory, {recursive:true,force:true}); }

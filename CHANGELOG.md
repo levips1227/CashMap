@@ -1,13 +1,12 @@
 # Changelog
 
-## Unreleased
-
-- Improve ledger date spacing and keep direction badges stacked above amounts.
-
-- Add credit-card statement review and reconciliation, including exact closing dates, independent weekend adjustment, statement-only transaction dates and credit allocation, plus a breakdown of projected payments.
-
 ## 1.10.6
 
+- Review Plaid recurring streams by account, inspect matching imported activity, create prefilled rules, and ignore or restore suggestions.
+- Clarify budget copy actions, add prior actual and nine-month averages, and keep currency columns compact and formatted.
+- Add a close control to statement review, open transaction edits directly from payment calculations, and suggest card-credit allocation from prior choices for the same card and merchant.
+- Improve ledger date spacing and keep direction badges stacked above amounts.
+- Add credit-card statement review and reconciliation, including exact closing dates, independent weekend adjustment, statement-only transaction dates and credit allocation, plus a breakdown of projected payments.
 - Automatically check mapped Plaid connections once per Eastern-time day when an editable household is first opened, and clarify the manual account and transaction controls.
 - Keep deleted Plaid-linked bank items in Ignored, allow linked ledger entries to be unmatched or unposted, support edited names before posting, and add bulk ignore in transaction review.
 - Correct credit-card payment forecasts for closed statements by applying later credits and payments through the due date while leaving new purchases in the following cycle. Closed statements use the calculated amount rather than the open-statement placeholder.

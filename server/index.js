@@ -99,7 +99,7 @@ import {
 import { accountColorPalette, defaultAdminSettings } from './defaultState.js';
 import { plaidConfig, ensurePlaidConfigured, plaidRequest, encryptPlaidToken, decryptPlaidToken, readPlaidUpdates } from './plaidClient.js';
 import { syncDailyConnections } from './plaidDailySync.js';
-import { listPlaidConnections, getPlaidConnection, listPlaidItems, createPlaidConnection, assertPlaidInstitutionAvailable, updatePlaidConnection, updatePlaidMappings, applyPlaidUpdates, resolvePlaidItem, deletePlaidLinkedTransaction } from './plaidStore.js';
+import { listPlaidConnections, getPlaidConnection, listPlaidItems, createPlaidConnection, assertPlaidInstitutionAvailable, updatePlaidConnection, updatePlaidMappings, applyPlaidUpdates, resolvePlaidItem, deletePlaidLinkedTransaction, savePlaidRecurringStreams, setPlaidRecurringWorkflow } from './plaidStore.js';
 import {
   defaultAdminSettings as legacyLoanAdminDefaults,
   defaultState as legacyLoanDefaultState,
@@ -2006,6 +2006,30 @@ app.get('/api/bank/plaid', requireAuth, requireActiveHousehold, (req, res) => {
     const config = plaidConfig();
     const householdId = req.activeHouseholdAccess.household.id;
     res.json({ ...plaidSafety(config), connections: listPlaidConnections(db, householdId, config.environment), items: listPlaidItems(db, householdId, config.environment) });
+  } catch (error) { sendError(res, error); }
+});
+app.post('/api/bank/plaid/:id/recurring', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  try {
+    const config = plaidForRequest(); const householdId = req.activeHouseholdAccess.household.id;
+    const connection = getPlaidConnection(db, householdId, req.params.id);
+    assert(connection.environment === config.environment && !connection.disconnected, 'This connection is disconnected or belongs to another environment.');
+    let result;
+    try { result = await plaidRequest(config, '/transactions/recurring/get', { access_token: decryptPlaidToken(connection.accessTokenEncrypted, config) }); }
+    catch (error) {
+      const failure = new Error(error.code === 'PRODUCT_NOT_READY' ? 'Plaid is still preparing transaction history. Try again later.' : `Could not get recurring suggestions${error.code ? ` (${error.code})` : ''}. Check that the Plaid Recurring Transactions add-on is enabled for your account.`);
+      failure.status = 502;
+      throw failure;
+    }
+    const streams = [...(result.inflow_streams || []).map((item) => ({ item, direction: 'income' })), ...(result.outflow_streams || []).map((item) => ({ item, direction: 'expense' }))].filter(({ item }) => item.stream_id && Number(connection.mappings?.[item.account_id])).map(({ item, direction }) => ({ streamId: item.stream_id, externalAccountId: item.account_id, direction, description: String(item.description || item.merchant_name || 'Recurring transaction').slice(0, 250), firstDate: item.first_date || '', lastDate: item.last_date || '', nextDate: item.predicted_next_date || '', frequency: item.frequency || 'UNKNOWN', amount: Math.abs(Number(item.last_amount?.amount ?? item.average_amount?.amount) || 0), category: item.personal_finance_category?.primary || '', transactionIds: Array.isArray(item.transaction_ids) ? item.transaction_ids : [], isActive: item.is_active !== false }));
+    res.json(savePlaidRecurringStreams(db, householdId, connection.id, streams));
+  } catch (error) { sendError(res, error); }
+});
+app.post('/api/bank/plaid/:id/recurring/workflow', requireAuth, requireHouseholdWriteAccess, (req, res) => {
+  try {
+    const config = plaidForRequest(); const householdId = req.activeHouseholdAccess.household.id;
+    const connection = getPlaidConnection(db, householdId, req.params.id);
+    assert(connection.environment === config.environment && !connection.disconnected, 'This connection is disconnected or belongs to another environment.');
+    res.json(setPlaidRecurringWorkflow(db, householdId, connection.id, String(req.body?.streamId || ''), req.body?.workflow));
   } catch (error) { sendError(res, error); }
 });
 app.post('/api/bank/plaid/link-token', requireAuth, requireHouseholdWriteAccess, async (req, res) => {

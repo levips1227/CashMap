@@ -18,5 +18,16 @@ try {
  assert.match(html, /Matched and posted transactions/);
  assert.match(html, /My entry/);
  assert.match(html, /Unmatch/);
+ const creditItems = [{ id:3, connectionId:1, date:'2026-12-01', title:'Platinum Resy Credit', amount:25, direction:'income', accountId:2, workflow:'review' }];
+ const creditHistory = [{ id:10, title:'Platinum Resy Credit', amount:100, direction:'income', accountId:2, status:'cleared', category:'Dining', statementCreditAllocation:'current' }];
+ const creditHtml = renderToStaticMarkup(React.createElement(Review, { items:creditItems, accounts:[{id:2,name:'Card',trackingType:'credit'}], transactions:creditHistory, categories:['Dining'], accountFilter:'all', groups:['Income','Expenses'] }));
+ assert.match(creditHtml, /Credit allocation for Platinum Resy Credit/);
+ assert.match(creditHtml, /Suggested from credit history/);
+ assert.match(creditHtml, /value="current" selected/);
+ const conflictHistory = [...creditHistory, { ...creditHistory[0], id:11, statementCreditAllocation:'previous', statementCreditAllocationExplicit:true }];
+ const conflictHtml = renderToStaticMarkup(React.createElement(Review, { items:creditItems, accounts:[{id:2,name:'Card',trackingType:'credit'}], transactions:conflictHistory, categories:['Dining'], accountFilter:'all', groups:['Income','Expenses'] }));
+ assert.match(conflictHtml, /Previous choices differ; choose a statement/);
+ assert.match(conflictHtml, /Choose statement/);
+
  console.log('Plaid review rendering checks passed.');
 } finally { await rm(directory, { recursive:true, force:true }); }

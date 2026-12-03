@@ -15,7 +15,7 @@ export function createMonthBudgetPayload({ rows, budgets, entries, month, action
   return rows.map((row) => {
     const find = (result) => result.summaries.find((item) => item.direction === row.direction && item.category.trim().toLowerCase() === row.category.trim().toLowerCase());
     const existing = budgets.find((item) => item.scope === 'month' && item.month === month && item.direction === row.direction && item.category.trim().toLowerCase() === row.category.trim().toLowerCase());
-    const amount = action === 'copy' ? (find(prior)?.amount || 0) : action === 'zero' ? 0 : Math.round(history.reduce((sum, result) => sum + (find(result)?.actual || 0), 0) / action * 100) / 100;
+    const amount = action === 'copy' ? (find(prior)?.amount || 0) : action === 'actual' ? (find(prior)?.actual || 0) : action === 'zero' ? 0 : Math.round(history.reduce((sum, result) => sum + (find(result)?.actual || 0), 0) / action * 100) / 100;
     return { id: existing?.id, scope: 'month', month, category: row.category, direction: row.direction, mode: row.mode, amount, notes: existing?.notes ?? row.notes, group: existing?.group ?? row.group, explicitGroup: existing?.explicitGroup ?? row.explicitGroup, carryover: existing?.carryover ?? row.carryover };
   });
 }

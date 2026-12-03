@@ -2194,7 +2194,8 @@ button:disabled { cursor: not-allowed; }
 .budget-activity-fields label { display:grid; gap:.25rem; }
 
 @media (min-width:821px) {
-  .budget-sheet { min-width:calc(180px + var(--budget-months) * 400px); }
+  .budget-sheet { min-width:calc(180px + var(--budget-months) * 280px); width:min(100%, calc(180px + var(--budget-months) * 320px)); }
+  .budget-actual-table th, .budget-actual-table td { padding-left:2px; padding-right:2px; font-size:.68rem; }
 }
 .budget-actual-table th, .budget-actual-table td { vertical-align:middle; }
 .budget-actual-table .budget-cell-budget .budget-amount-input { box-sizing:border-box; padding:0 2px; line-height:normal; vertical-align:middle; }
@@ -2207,6 +2208,12 @@ button:disabled { cursor: not-allowed; }
 .budget-inline-category:has(.budget-add-category-options) { position:relative; z-index:60; }
 
 .review-name-input { width:100%; min-width:10rem; padding:.35rem .45rem; }
+.recurring-review > summary, .recurring-review-ignored > summary { cursor:pointer; font-weight:700; }
+.recurring-review-ignored { margin-top:1.25rem; }
+.recurring-refresh { display:flex; flex-wrap:wrap; gap:.5rem; margin:.75rem 0; }
+.plaid-recurring-table { min-width:1100px; }
+.recurring-matches { min-width:240px; padding:.5rem; white-space:normal; font-weight:400; }
+.recurring-matches p { margin:.2rem 0; }
 
 .ledger-plaid-links { display:grid; gap:.3rem; min-width:12rem; white-space:normal; }
 .ledger-plaid-links > div { display:flex; gap:.5rem; align-items:center; justify-content:space-between; }
@@ -2218,3 +2225,6 @@ button:disabled { cursor: not-allowed; }
 
 .transaction-dialog:has(.credit-forecast-details) { width:min(72rem, calc(100% - 2rem)); }
 @media (max-width:820px) { .transaction-dialog:has(.credit-forecast-details) { width:calc(100% - 1rem); } }
+
+.review-credit-allocation { display:grid; gap:.25rem; margin-top:.45rem; color:var(--ink-2); font-size:.75rem; }
+.review-credit-allocation select { width:100%; min-width:0; }
