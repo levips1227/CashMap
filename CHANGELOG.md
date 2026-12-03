@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Improve ledger date spacing and keep direction badges stacked above amounts.
+
+- Add credit-card statement review and reconciliation, including exact closing dates, independent weekend adjustment, statement-only transaction dates and credit allocation, plus a breakdown of projected payments.
+
 ## 1.10.6
 
 - Automatically check mapped Plaid connections once per Eastern-time day when an editable household is first opened, and clarify the manual account and transaction controls.

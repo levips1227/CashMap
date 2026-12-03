@@ -39,6 +39,7 @@ import LegacyLoanManager from './LegacyLoanManager';
 import MobileTransactionLedger from './components/MobileTransactionLedger';
 import PlaidBankPanel from './components/PlaidBankPanel';
 import PlaidReview from './components/PlaidReview';
+import CreditStatementReview from './components/CreditStatementReview';
 import SafeDateInput from './components/SafeDateInput';
 import ActualBudgetTable from './components/budget/ActualBudgetTable';
 import { toActualCategoryGroups } from './components/budget/cashMapBudgetAdapter';
@@ -179,6 +180,8 @@ function getDefaultAccountDraft(lookups = DEFAULT_LOOKUPS) {
     warningBalance: String(lookups.cashWarningThreshold ?? 150),
     minimumBalance: '0.00',
     statementDay: '15',
+    statementWeekendAdjustment: 'none',
+    statementClosingDates: '',
     dueDay: '10',
     paymentAccountId: '',
     minimumEstimate: '0.00',
@@ -198,6 +201,8 @@ function getDefaultTransactionDraft(accounts = []) {
     accountId: primary,
     toAccountId: secondary,
     category: '',
+    statementCreditAllocation: 'previous',
+    statementDate: '',
     notes: '',
     recurringRuleId: null,
     occurrenceKey: '',
@@ -403,6 +408,8 @@ function buildTransactionDraftFromEntry(entry, statusOverride = entry.status) {
     accountId: entry.accountId,
     toAccountId: entry.toAccountId || '',
     category: entry.category || '',
+    statementCreditAllocation: entry.statementCreditAllocation || 'previous',
+    statementDate: entry.statementDate || '',
     notes: entry.notes || '',
     recurringRuleId: entry.recurringRuleId || null,
     occurrenceKey: entry.occurrenceKey || '',
@@ -729,6 +736,25 @@ function TransactionDialog({ children, busy, onClose, label = 'Transaction entry
   return <dialog ref={ref} className="transaction-dialog" aria-label={label} onFocusCapture={(event) => rememberInitialField(initialFields.current, event.target)} onCancel={(event) => { event.preventDefault(); dismiss(); }} onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
     {children}
   </dialog>;
+}
+
+function CreditForecastDetails({ entry, onClose, onEditAccount, onEditEntry }) {
+  const detail = entry.forecastBreakdown;
+  if (!detail) return null;
+  const lines = [
+    ['Opening card debt', detail.openingDebt],
+    ['Card expenses less credits through closing', detail.charges],
+    ['Payments through closing', -detail.paidBeforeClose],
+    ['Earlier forecast payments', -detail.priorForecasts],
+    ['Payments after closing', -detail.paymentsAfterClose],
+    ['Credits after closing', -detail.creditsAfterClose],
+  ];
+  return <TransactionDialog label="Credit card payment calculation" onClose={onClose}><section className="panel credit-forecast-details"><div className="panel-head"><div><div className="kicker">Projected payment</div><h2>{entry.toAccount?.name || 'Credit card'} calculation</h2></div><button type="button" className="soft-button" onClick={onClose}>Close</button></div>
+    <p className="budget-help">Statement {entry.statementStart} to {entry.statementEnd}; payment {entry.date}. The forecast starts with the card balance on {detail.openingDate} and uses ledger entries, including projected transactions. Ignored bank items are not included, but a linked ledger entry that you kept still counts.</p>
+    {detail.openingDate > entry.statementEnd && <p className="inline-note">The opening balance is after this statement closed, so CashMap cannot determine how much belonged to that statement from the opening balance alone.</p>}
+    <div className="table-wrap"><table className="data-table"><tbody>{lines.map(([label, amount]) => <tr key={label}><th scope="row">{label}</th><td>{formatCurrency(amount)}</td></tr>)}<tr><th scope="row">Calculated remaining statement</th><td>{formatCurrency(entry.creditPaymentApplied)}</td></tr>{detail.placeholder > entry.creditPaymentApplied && <tr><th scope="row">Open-statement placeholder</th><td>{formatCurrency(detail.placeholder)}</td></tr>}<tr><th scope="row">Projected payment</th><td><strong>{formatCurrency(entry.amount)}</strong></td></tr></tbody></table></div>
+    <details><summary>Show included transactions ({detail.entries.length})</summary><p className="budget-help">Transactions after the statement closing date are listed only when they are payments or credits applied to this forecast.</p><div className="table-wrap"><table className="data-table"><thead><tr><th>Ledger date</th><th>Statement date</th><th>Transaction</th><th>Used as</th><th>Direction</th><th>Status</th><th>Amount</th><th></th></tr></thead><tbody>{detail.entries.map((item, index) => <tr key={`${item.sourceType}-${item.id}-${index}`}><td>{item.date}</td><td>{item.statementDate || item.date}</td><td>{item.title}</td><td>{item.forecastRole}</td><td>{item.direction}</td><td>{item.status}</td><td>{formatCurrency(item.amount)}</td><td>{item.sourceType === 'manual' && <button type="button" className="link-button" onClick={() => onEditEntry(item)}>Edit</button>}</td></tr>)}</tbody></table></div></details>
+    <div className="form-actions"><button type="button" className="soft-button" onClick={() => onEditAccount(entry.toAccount)}>Edit card settings</button></div></section></TransactionDialog>;
 }
 
 function SectionCard({ title, kicker, actions, children }) {
@@ -1110,6 +1136,7 @@ export default function App() {
   const [ledgerScope, setLedgerScope] = useState(() => initialPosition.current.ledgerScope || 'all');
   const [accountsSection, setAccountsSection] = useState(() => ['accounts', 'connections', 'reconcile'].includes(initialPosition.current.accountsSection) ? initialPosition.current.accountsSection : 'accounts');
   const [accountDialogOpen, setAccountDialogOpen] = useState(false);
+  const [creditForecastDetail, setCreditForecastDetail] = useState(null);
   const [plaidAccountDraft, setPlaidAccountDraft] = useState(null);
   const [accountEditorError, setAccountEditorError] = useState('');
   const [plaidConnectRequest, setPlaidConnectRequest] = useState(0);
@@ -1125,6 +1152,8 @@ export default function App() {
   const recurringRowsInitial = useRef('[]');
   const [ruleDialogError, setRuleDialogError] = useState('');
   const [reconciliationDialogOpen, setReconciliationDialogOpen] = useState(false);
+  const [statementReviewSelection, setStatementReviewSelection] = useState(null);
+  const [statementReviewVersion, setStatementReviewVersion] = useState(0);
   const [reconciliationDialogError, setReconciliationDialogError] = useState('');
   const [inlineTransactionKey, setInlineTransactionKey] = useState(null);
   const [transactionError, setTransactionError] = useState('');
@@ -2477,7 +2506,7 @@ export default function App() {
         warningBalance: Number(accountDraft.warningBalance || 0),
         minimumBalance: Number(accountDraft.minimumBalance || 0),
         loanDetails: null,
-        creditDetails: accountDraft.trackingType === 'credit' ? { statementDay: Number(accountDraft.statementDay), dueDay: Number(accountDraft.dueDay), paymentAccountId: accountDraft.paymentAccountId ? Number(accountDraft.paymentAccountId) : null, minimumEstimate: Number(accountDraft.minimumEstimate || 0), weekendAdjustment: accountDraft.weekendAdjustment } : null,
+        creditDetails: accountDraft.trackingType === 'credit' ? { statementDay: Number(accountDraft.statementDay), statementWeekendAdjustment: accountDraft.statementWeekendAdjustment, statementClosingDates: accountDraft.statementClosingDates.split(/[,\s]+/).map((value) => value.trim()).filter(Boolean), dueDay: Number(accountDraft.dueDay), paymentAccountId: accountDraft.paymentAccountId ? Number(accountDraft.paymentAccountId) : null, minimumEstimate: Number(accountDraft.minimumEstimate || 0), weekendAdjustment: accountDraft.weekendAdjustment } : null,
       };
       if (editingAccountId) {
         await budgetApi.updateAccount(editingAccountId, payload);
@@ -2921,6 +2950,8 @@ export default function App() {
       warningBalance: String(account.warningBalance ?? lookups.cashWarningThreshold),
       minimumBalance: String(account.minimumBalance ?? 0),
       statementDay: String(account.creditDetails?.statementDay ?? 15),
+      statementWeekendAdjustment: account.creditDetails?.statementWeekendAdjustment || 'none',
+      statementClosingDates: (account.creditDetails?.statementClosingDates || []).join(', '),
       dueDay: String(account.creditDetails?.dueDay ?? 10),
       paymentAccountId: account.creditDetails?.paymentAccountId || '',
       minimumEstimate: String(account.creditDetails?.minimumEstimate ?? 0),
@@ -2945,7 +2976,7 @@ export default function App() {
   }
 
   function editTransaction(transaction) {
-    if (transaction.sourceType === 'credit-payment') { if (transaction.toAccount) editAccount(transaction.toAccount); return; }
+    if (transaction.sourceType === 'credit-payment') { setCreditForecastDetail(transaction); return; }
     setActiveView('transactions');
     setTransactionEntryMode('single');
     setEditingTransactionId(transaction.sourceType === 'manual' ? transaction.id : null);
@@ -3269,10 +3300,11 @@ export default function App() {
   }
 
   async function removeReconciliation(id) {
-    if (!window.confirm('Delete this reconciliation and return its transactions to actual status?')) return;
+    if (!window.confirm('Delete this reconciliation? Transactions will return to their prior statuses when known.')) return;
     setBusy(true);
     try {
       await budgetApi.deleteReconciliation(id);
+      setStatementReviewSelection((current) => current?.id === id ? null : current);
       setSuccess('Reconciliation removed.');
       resetReconciliationEditor();
       await loadWorkspace();
@@ -3376,6 +3408,8 @@ export default function App() {
           options={categoryOptions}
         />
       </Field>
+      {transactionDraft.direction !== 'transfer' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <Field label="Statement activity date" hint="Optional. Places this transaction in that statement cycle without changing the ledger date or account balance. For credits, it overrides the allocation choice."><input type="date" value={transactionDraft.statementDate || ''} onChange={(event) => setTransactionDraft((current) => ({ ...current, statementDate: event.target.value }))} /></Field>}
+      {transactionDraft.direction === 'income' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <Field label="Apply card credit to" hint="Check the card issuer: some credits after a closing date apply to the new statement instead of reducing the prior payment."><select disabled={Boolean(transactionDraft.statementDate)} value={transactionDraft.statementDate ? 'date' : (transactionDraft.statementCreditAllocation || 'previous')} onChange={(event) => setTransactionDraft((current) => ({ ...current, statementCreditAllocation: event.target.value }))}><option value="date" disabled>Use statement activity date</option><option value="previous">Previous statement payment</option><option value="current">Current statement</option></select></Field>}
       <Field label="Notes" className="transaction-field-wide" hint="Optional context like statement memo or why it differs from budget.">
         <textarea
           rows="3"
@@ -3408,7 +3442,7 @@ export default function App() {
     date: <input aria-label="Date" type="date" required value={transactionDraft.date} onChange={(event) => editField('date', event.target.value)} />,
     title: <input className="ledger-edit-title" aria-label="Title" required value={transactionDraft.title} onChange={(event) => editField('title', event.target.value)} />,
     category: <input aria-label="Category" placeholder="Category" value={transactionDraft.category} onChange={(event) => editField('category', event.target.value)} />,
-    notes: <input aria-label="Notes" placeholder="Notes" value={transactionDraft.notes} onChange={(event) => editField('notes', event.target.value)} />,
+    notes: <><input aria-label="Notes" placeholder="Notes" value={transactionDraft.notes} onChange={(event) => editField('notes', event.target.value)} />{transactionDraft.direction !== 'transfer' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <label>Statement activity date <input type="date" aria-label="Statement activity date" title="Optional: changes the statement cycle only, not the ledger date or account balance. For credits, it overrides the allocation choice." value={transactionDraft.statementDate || ''} onChange={(event) => editField('statementDate', event.target.value)} /></label>}{transactionDraft.direction === 'income' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <label>Credit applies to<select aria-label="Credit applies to" disabled={Boolean(transactionDraft.statementDate)} value={transactionDraft.statementDate ? 'date' : (transactionDraft.statementCreditAllocation || 'previous')} onChange={(event) => editField('statementCreditAllocation', event.target.value)}><option value="date" disabled>Use statement activity date</option><option value="previous">Previous statement payment</option><option value="current">Current statement</option></select></label>}</>,
     amount: <input aria-label="Amount" type="number" required inputMode="decimal" min="0" step="0.01" value={transactionDraft.amount} onChange={(event) => editField('amount', event.target.value)} />,
     direction: <select aria-label="Direction" value={transactionDraft.direction} onChange={(event) => editField('direction', event.target.value)}>{lookups.ruleDirections.map((direction) => <option key={direction} value={direction.toLowerCase()}>{direction}</option>)}</select>,
     status: <select aria-label="Status" value={transactionDraft.status} onChange={(event) => editField('status', event.target.value)}>{lookups.statuses.map((status) => <option key={status} value={status.toLowerCase()}>{status}</option>)}</select>,
@@ -3977,7 +4011,7 @@ export default function App() {
                     </th>
                     <th><SortHeaderButton label="Date" sortKey="date" activeSort={ledgerSort} onSort={setLedgerSortKey} /></th>
                     <th><SortHeaderButton label="Item" sortKey="title" activeSort={ledgerSort} onSort={setLedgerSortKey} /></th>
-                    <th><SortHeaderButton label="Flow" sortKey="amount" activeSort={ledgerSort} onSort={setLedgerSortKey} /></th>
+                    <th><SortHeaderButton label="Amount" sortKey="amount" activeSort={ledgerSort} onSort={setLedgerSortKey} /></th>
                     <th><SortHeaderButton label="Account" sortKey="account" activeSort={ledgerSort} onSort={setLedgerSortKey} /></th>
                     <th><SortHeaderButton label="Status" sortKey="status" activeSort={ledgerSort} onSort={setLedgerSortKey} /></th>
                     <th><SortHeaderButton label="After" sortKey="after" activeSort={ledgerSort} onSort={setLedgerSortKey} /></th>
@@ -4035,7 +4069,7 @@ export default function App() {
                           ) : entry.sourceType === 'opening' ? (
                             <span className="table-secondary">Starting balance</span>
                           ) : entry.sourceType === 'credit-payment' ? (
-                            <button type="button" className="link-button" onClick={() => editTransaction(entry)}>Adjust card forecast</button>
+                            <button type="button" className="link-button" onClick={() => editTransaction(entry)}>View payment calculation</button>
                           ) : (
                             <button
                               type="button"
@@ -4506,10 +4540,12 @@ export default function App() {
               </Field>
               {accountDraft.trackingType === 'credit' && <>
                 <Field label="Statement closing day" hint="Day of the month; short months use their last day."><input type="number" min="1" max="31" required value={accountDraft.statementDay} onChange={(event) => setAccountDraft((current) => ({ ...current, statementDay: event.target.value }))} /></Field>
+                <Field label="Statement closing weekend adjustment" hint="Optional estimate only; Amex closing dates can vary. This does not change the payment due-date rule."><select value={accountDraft.statementWeekendAdjustment} onChange={(event) => setAccountDraft((current) => ({ ...current, statementWeekendAdjustment: event.target.value }))}><option value="none">Use entered day</option><option value="previous">Previous weekday</option><option value="next">Next weekday</option></select></Field>
+                <Field label="Actual statement closing dates" hint="Optional: enter dates from your statements as YYYY-MM-DD, separated by commas. These override the estimate for those months."><input value={accountDraft.statementClosingDates} placeholder="2026-10-22, 2026-11-20" onChange={(event) => setAccountDraft((current) => ({ ...current, statementClosingDates: event.target.value }))} /></Field>
                 <Field label="Payment due day" hint="Uses the following month if it is on or before the closing day."><input type="number" min="1" max="31" required value={accountDraft.dueDay} onChange={(event) => setAccountDraft((current) => ({ ...current, dueDay: event.target.value }))} /></Field>
                 <Field label="Pay from cash account" hint="Choose a cash account to enable projected payments."><select value={accountDraft.paymentAccountId} onChange={(event) => setAccountDraft((current) => ({ ...current, paymentAccountId: event.target.value }))}><option value="">No payment forecast</option>{activeCashAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></Field>
                 <Field label="Monthly placeholder estimate" hint="For an open or future statement, the cash forecast uses at least this amount, adjusted for payments. Closed statements use the calculated amount due."><input type="number" min="0" step="0.01" value={accountDraft.minimumEstimate} onChange={(event) => setAccountDraft((current) => ({ ...current, minimumEstimate: event.target.value }))} /></Field>
-                <Field label="Weekend due-date adjustment" hint="Weekends only; confirm dates with the card issuer. Holidays are not adjusted."><select value={accountDraft.weekendAdjustment} onChange={(event) => setAccountDraft((current) => ({ ...current, weekendAdjustment: event.target.value }))}><option value="none">Use entered day</option><option value="previous">Previous weekday</option><option value="next">Next weekday</option></select></Field>
+                <Field label="Payment due-date weekend adjustment" hint="Weekends only; confirm dates with the card issuer. Holidays are not adjusted."><select value={accountDraft.weekendAdjustment} onChange={(event) => setAccountDraft((current) => ({ ...current, weekendAdjustment: event.target.value }))}><option value="none">Use entered day</option><option value="previous">Previous weekday</option><option value="next">Next weekday</option></select></Field>
                 <div className="inline-note">Record card payments as transfers from the selected cash account to this card. Review any existing recurring card payment before enabling a forecast to avoid counting it twice.</div>
               </>}
               {accountDraft.trackingType === 'cash' && <><Field label="Warning balance">
@@ -4897,6 +4933,7 @@ export default function App() {
           </SectionCard>
           </TransactionDialog>}
 
+          <CreditStatementReview key={`${statementReviewSelection?.id || 'new'}-${statementReviewVersion}`} initialReconciliation={statementReviewSelection} onStartNew={() => { setStatementReviewSelection(null); setStatementReviewVersion((value) => value + 1); }} onReconciliationSaved={async () => { const payload = await budgetApi.bootstrap(); setData((current) => current.activeHousehold?.id === payload.activeHousehold?.id ? { ...current, transactions: payload.transactions, reconciliations: payload.reconciliations } : current); }} accounts={ledgerAccounts} transactions={data.transactions} onTransactionChange={(transaction) => setData((current) => ({ ...current, transactions: current.transactions.map((item) => item.id === transaction.id ? transaction : item) }))} onAccountChange={(account) => setData((current) => ({ ...current, accounts: current.accounts.map((item) => item.id === account.id ? account : item) }))} />
           <SectionCard title="Reconciliation history" kicker="Saved statement tie-outs" actions={<button type="button" className="primary-button" disabled={busy} onClick={() => { resetReconciliationEditor(); setReconciliationDialogError(''); setReconciliationDialogOpen(true); }}>Add Reconciliation</button>}>
             <div className="table-wrap reconciliation-history-wrap">
               <table className="data-table accounts-reconciliation-table reconciliation-history-table">
@@ -4921,6 +4958,7 @@ export default function App() {
                       <td>{formatCurrency(reconciliation.difference)}</td>
                       <td>{reconciliation.transactionIds.length}</td>
                       <td>
+                        {accountMap[reconciliation.accountId]?.trackingType === 'credit' && <button type="button" className="link-button" onClick={() => { setStatementReviewSelection(reconciliation); setStatementReviewVersion((value) => value + 1); requestAnimationFrame(() => document.getElementById('credit-statement-review')?.scrollIntoView({ behavior:'smooth', block:'start' })); }}>Review statement</button>}
                         <button type="button" className="link-button danger" onClick={() => removeReconciliation(reconciliation.id)}>
                           Delete
                         </button>
@@ -4938,6 +4976,7 @@ export default function App() {
       ) : null}
 
       <AppFooter />
+      {creditForecastDetail && <CreditForecastDetails entry={creditForecastDetail} onClose={() => setCreditForecastDetail(null)} onEditAccount={(account) => { setCreditForecastDetail(null); if (account) editAccount(account); }} onEditEntry={(item) => { setCreditForecastDetail(null); editTransaction(item); }} />}
 
       {settingsOpen ? (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title" onFocusCapture={(event) => { if (event.target.closest('form')) rememberInitialField(settingsInitialFields.current, event.target); }} onClick={(event) => { if (event.target === event.currentTarget) closeSettings(); }} onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeSettings(); } }}>

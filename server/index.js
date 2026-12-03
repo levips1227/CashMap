@@ -963,8 +963,22 @@ function normalizeAccountPayload(body, existing = null) {
     ? normalizeLoanDetailsPayload(body?.loanDetails, existing?.loanDetails)
     : null;
   const creditInput = body?.creditDetails ?? existing?.creditDetails ?? {};
+  const statementClosingDates = trackingType === 'credit' ? (creditInput.statementClosingDates ?? existing?.creditDetails?.statementClosingDates ?? []) : [];
+  if (trackingType === 'credit') {
+    assert(Array.isArray(statementClosingDates) && statementClosingDates.length <= 120, 'Statement closing dates must be a list of at most 120 dates.');
+    const months = new Set();
+    for (const value of statementClosingDates) {
+      const closingDate = normalizeDate(value, 'Statement closing date');
+      const parsedClosingDate = new Date(`${closingDate}T00:00:00Z`);
+      assert(Number.isFinite(parsedClosingDate.getTime()) && parsedClosingDate.toISOString().slice(0, 10) === closingDate, 'Statement closing date must be a real calendar date.');
+      assert(!months.has(closingDate.slice(0, 7)), 'Enter at most one statement closing date per month.');
+      months.add(closingDate.slice(0, 7));
+    }
+  }
   const creditDetails = trackingType === 'credit' ? {
     statementDay: normalizeInteger(creditInput.statementDay, 'Statement closing day', { min: 1, max: 31 }),
+    statementWeekendAdjustment: ['none', 'previous', 'next'].includes(creditInput.statementWeekendAdjustment) ? creditInput.statementWeekendAdjustment : 'none',
+    statementClosingDates: [...statementClosingDates].sort(),
     dueDay: normalizeInteger(creditInput.dueDay, 'Payment due day', { min: 1, max: 31 }),
     paymentAccountId: normalizeInteger(creditInput.paymentAccountId, 'Payment account', { min: 1, nullable: true }),
     minimumEstimate: normalizePositiveMoney(creditInput.minimumEstimate ?? 0, 'Payment estimate'),
@@ -1005,6 +1019,11 @@ function normalizeTransactionPayload(body, householdId, existing = null) {
   } else {
     toAccountId = null;
   }
+  const statementDate = normalizeOptionalDate(body && Object.hasOwn(body, 'statementDate') ? body.statementDate : existing?.statementDate);
+  if (statementDate) { const parsed = new Date(`${statementDate}T00:00:00Z`); assert(Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === statementDate, 'Statement activity date must be a real calendar date.'); }
+  if (existing?.reconciliationId && statementDate !== (existing.statementDate || null)) assert(false, 'Remove the saved reconciliation before moving this transaction to another statement.');
+  const statementCreditAllocation = body?.statementCreditAllocation ?? existing?.statementCreditAllocation ?? 'previous';
+  assert(['previous', 'current'].includes(statementCreditAllocation), 'Choose a valid credit statement allocation.');
   const recurringRuleId = normalizeInteger(body?.recurringRuleId ?? existing?.recurringRuleId, 'Recurring rule', { min: 1, nullable: true });
   if (recurringRuleId) {
     assert(getRecurringRuleById(db, recurringRuleId, householdId), 'Recurring rule was not found.');
@@ -1018,6 +1037,8 @@ function normalizeTransactionPayload(body, householdId, existing = null) {
     accountId,
     toAccountId,
     category: normalizeText(body?.category ?? existing?.category),
+    statementCreditAllocation,
+    statementDate,
     notes: normalizeText(body?.notes ?? existing?.notes),
     recurringRuleId,
     occurrenceKey: normalizeText(body?.occurrenceKey ?? existing?.occurrenceKey),
@@ -1154,6 +1175,7 @@ function normalizeReconciliationPayload(body, householdId, existing = null) {
     : [];
   return {
     accountId,
+    statementStartingDate: normalizeOptionalDate(body?.statementStartingDate ?? existing?.statementStartingDate),
     statementEndingDate: normalizeDate(body?.statementEndingDate ?? existing?.statementEndingDate, 'Statement ending date'),
     openingBalance: normalizeMoney(body?.openingBalance ?? existing?.openingBalance ?? 0, 'Opening balance'),
     closingBalance: normalizeMoney(body?.closingBalance ?? existing?.closingBalance ?? 0, 'Closing balance'),
@@ -2457,6 +2479,7 @@ app.post('/api/reconciliations', requireAuth, requireHouseholdWriteAccess, (req,
   try {
     const householdId = req.activeHouseholdAccess.household.id;
     const reconciliation = normalizeReconciliationPayload(req.body, householdId);
+    assert(!reconciliation.statementStartingDate || reconciliation.statementStartingDate <= reconciliation.statementEndingDate, 'Statement start must be on or before its end date.');
     assert(Math.abs(reconciliation.difference) <= 0.01, 'Reconciliation difference must be zero before saving.');
     const transactions = reconciliation.transactionIds.map((id) => {
       const transaction = getTransactionById(db, id, householdId);
@@ -2474,12 +2497,13 @@ app.post('/api/reconciliations', requireAuth, requireHouseholdWriteAccess, (req,
     ));
     assert(Math.abs(signedDelta - reconciliation.clearedDelta) <= 0.01, 'Cleared transaction total does not match the requested reconciliation.');
 
-    const saved = createReconciliation(db, { ...reconciliation, householdId });
+    const previousTransactionStates = transactions.map((transaction) => ({ id:transaction.id, status:transaction.status, clearedOn:transaction.clearedOn ?? null }));
+    const saved = createReconciliation(db, { ...reconciliation, householdId, previousTransactionStates });
     transactions.forEach((transaction) => {
       updateTransaction(db, transaction.id, {
         ...transaction,
         status: 'cleared',
-        clearedOn: reconciliation.statementEndingDate,
+        clearedOn: transaction.status === 'cleared' ? (transaction.clearedOn ?? null) : (transaction.date > reconciliation.statementEndingDate ? transaction.date : reconciliation.statementEndingDate),
         reconciliationId: saved.id,
       });
     });
@@ -2500,10 +2524,11 @@ app.delete('/api/reconciliations/:id', requireAuth, requireHouseholdWriteAccess,
     existing.transactionIds.forEach((transactionId) => {
       const transaction = getTransactionById(db, transactionId, householdId);
       if (!transaction || transaction.reconciliationId !== id) return;
+      const previous = existing.previousTransactionStates?.find((item) => item.id === transaction.id);
       updateTransaction(db, transaction.id, {
         ...transaction,
-        status: transaction.status === 'cleared' ? 'actual' : transaction.status,
-        clearedOn: null,
+        status: previous?.status || transaction.status,
+        clearedOn: previous ? previous.clearedOn : transaction.clearedOn,
         reconciliationId: null,
       });
     });

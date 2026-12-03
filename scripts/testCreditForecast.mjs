@@ -61,4 +61,42 @@ const paidWithCredit = buildProjection({ ...base, accounts: [cycleCash, cycleCar
 assert.equal(paidWithCredit.allEntries.find((entry) => entry.sourceType === 'credit-payment' && entry.date === '2026-12-15').amount, 843.68);
 const futureStatement = buildProjection({ ...base, transactions: [charge(100)], todayKey: '2026-12-10' });
 assert.equal(futureStatement.allEntries.find((entry) => entry.sourceType === 'credit-payment').amount, 200, 'Open statements retain the placeholder estimate');
+// Reproduce the supplied card balances while distinguishing credits that the
+// issuer applies to different statements. Ignored items are not ledger entries.
+const issuerCard = { ...cycleCard, openingBalance: -1733.85, openingBalanceDate: '2026-10-22', creditDetails: { ...cycleCard.creditDetails, dueDay:16, minimumEstimate:0 } };
+const issuerEntries = [
+  { ...charge(910.48), id:31, date:'2026-11-20', title:'Net statement activity' },
+  { id:32, date:'2026-11-17', title:'Previous payment', amount:1664.92, status:'cleared', direction:'transfer', accountId:1, toAccountId:2 },
+  { ...charge(1135.94), id:33, date:'2026-11-22', title:'New statement purchases' },
+  { ...charge(35.73), id:34, date:'2026-11-23', title:'Refunds', direction:'income' },
+  { ...charge(100), id:35, date:'2026-11-24', title:'Resy credit', direction:'income', statementCreditAllocation:'current' },
+];
+const issuerProjection = buildProjection({ ...base, accounts:[cycleCash, issuerCard], transactions:issuerEntries, startDate:'2026-10-22', endDate:'2027-01-31', todayKey:'2026-12-03' });
+const issuerPayments = issuerProjection.allEntries.filter((entry) => entry.sourceType === 'credit-payment');
+assert.equal(issuerPayments.find((entry) => entry.date === '2026-12-16').amount, 943.68);
+assert.equal(issuerPayments.find((entry) => entry.date === '2027-01-16').amount, 1035.94);
+assert.equal(issuerPayments[0].forecastBreakdown.creditsAfterClose, 35.73);
+assert.ok(issuerPayments[0].forecastBreakdown.entries.some((entry) => entry.title === 'Resy credit' && entry.forecastRole === 'Credit kept in next statement'));
+// With a 21st closing day, the November 21 purchase is included in the
+// earlier statement; together with the $100 credit this yields $933.68.
+const shiftedCycle = buildProjection({ ...base, accounts:[cycleCash, { ...issuerCard, creditDetails:{ ...issuerCard.creditDetails, statementDay:21 } }], transactions:[issuerEntries[0], issuerEntries[1], { ...charge(90), id:36, date:'2026-11-21' }, { ...issuerEntries[3] }, { ...issuerEntries[4], statementCreditAllocation:'previous' }], startDate:'2026-10-22', endDate:'2026-12-31', todayKey:'2026-12-03' });
+assert.equal(shiftedCycle.allEntries.find((entry) => entry.sourceType === 'credit-payment' && entry.date === '2026-12-16').amount, 933.68);
+const correctedCard = { ...issuerCard, creditDetails: { ...issuerCard.creditDetails, statementDay:21, statementWeekendAdjustment:'previous', statementClosingDates:['2026-10-22','2026-11-20'], weekendAdjustment:'next' } };
+const exactCycle = buildProjection({ ...base, accounts:[cycleCash, correctedCard], transactions:issuerEntries, startDate:'2026-10-22', endDate:'2027-01-31', todayKey:'2026-12-03' });
+const exactPayments = exactCycle.allEntries.filter((entry) => entry.sourceType === 'credit-payment');
+assert.equal(exactPayments.find((entry) => entry.date === '2026-12-16').amount, 943.68);
+assert.equal(exactPayments.find((entry) => entry.date === '2026-12-16').statementStart, '2026-10-23');
+assert.equal(exactPayments.find((entry) => entry.date === '2026-12-16').statementEnd, '2026-11-20');
+assert.equal(exactPayments.find((entry) => entry.date === '2027-01-18').amount, 1035.94);
+const weekendCard = { ...correctedCard, creditDetails:{ ...correctedCard.creditDetails, statementClosingDates:[] } };
+const weekendCycle = buildProjection({ ...base, accounts:[cycleCash, weekendCard], transactions:issuerEntries, startDate:'2026-10-22', endDate:'2026-12-31', todayKey:'2026-12-03' });
+assert.equal(weekendCycle.allEntries.find((entry) => entry.sourceType === 'credit-payment').statementEnd, '2026-11-20');
+const adjustedPurchase = { ...charge(90), id:37, title:'Boundary purchase', date:'2026-11-20', statementDate:'2026-11-21' };
+const withBoundary = buildProjection({ ...base, accounts:[cycleCash, correctedCard], transactions:[...issuerEntries, adjustedPurchase], startDate:'2026-10-22', endDate:'2027-01-31', todayKey:'2026-12-03' });
+assert.equal(withBoundary.allEntries.find((entry) => entry.sourceType === 'credit-payment' && entry.date === '2026-12-16').amount, 943.68, 'A statement-date override moves a purchase into the following statement');
+assert.equal(withBoundary.allEntries.find((entry) => entry.sourceType === 'credit-payment' && entry.date === '2027-01-18').amount, 1125.94);
+const withoutBoundary = buildProjection({ ...base, accounts:[cycleCash, correctedCard], transactions:[...issuerEntries, { ...adjustedPurchase, statementDate:null }], startDate:'2026-10-22', endDate:'2027-01-31', todayKey:'2026-12-03' });
+assert.equal(withBoundary.allEntries.find((entry) => entry.id === 37).accountBalanceAfter, withoutBoundary.allEntries.find((entry) => entry.id === 37).accountBalanceAfter, 'The statement override must not alter ledger balances');
+const shiftedCredit = buildProjection({ ...base, accounts:[cycleCash, correctedCard], transactions:[...issuerEntries.slice(0, 4), { ...issuerEntries[4], statementCreditAllocation:'previous', statementDate:'2026-11-24' }], startDate:'2026-10-22', endDate:'2027-01-31', todayKey:'2026-12-03' });
+assert.equal(shiftedCredit.allEntries.find((entry) => entry.sourceType === 'credit-payment' && entry.date === '2026-12-16').amount, 943.68, 'An explicit statement date takes precedence over automatic credit allocation');
 console.log('Credit-card forecast and cash-flow checks passed.');

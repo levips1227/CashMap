@@ -94,12 +94,49 @@ try {
   const cashResponse = await accountRequest({ name: 'Test checking', trackingType: 'cash', openingBalance: 1000, openingBalanceDate: '2026-01-01' });
   assert.equal(cashResponse.status, 201, await cashResponse.clone().text());
   const cashAccount = (await cashResponse.json()).account;
-  const cardResponse = await accountRequest({ name: 'Test card', trackingType: 'credit', accountType: 'Credit Card', openingBalance: 0, openingBalanceDate: '2026-01-01', creditDetails: { statementDay: 15, dueDay: 10, paymentAccountId: cashAccount.id, minimumEstimate: 200, weekendAdjustment: 'none' } });
+  const cardResponse = await accountRequest({ name: 'Test card', trackingType: 'credit', accountType: 'Credit Card', openingBalance: 0, openingBalanceDate: '2026-01-01', creditDetails: { statementDay: 15, dueDay: 10, paymentAccountId: cashAccount.id, minimumEstimate: 200, weekendAdjustment: 'none', statementWeekendAdjustment: 'previous', statementClosingDates: ['2026-01-14', '2026-02-13'] } });
   assert.equal(cardResponse.status, 201, await cardResponse.clone().text());
   const cardAccount = (await cardResponse.json()).account;
   assert.equal(cardAccount.creditDetails.minimumEstimate, 200);
+  assert.equal(cardAccount.creditDetails.statementWeekendAdjustment, 'previous');
+  assert.deepEqual(cardAccount.creditDetails.statementClosingDates, ['2026-01-14', '2026-02-13']);
   const cardCharge = await fetch(`${base}/api/transactions`, { method: 'POST', headers, body: JSON.stringify({ date: '2026-01-05', title: 'Card purchase', amount: 75, status: 'cleared', direction: 'expense', accountId: cardAccount.id, category: 'Groceries' }) });
   assert.equal(cardCharge.status, 201, await cardCharge.clone().text());
+  const savedCharge = (await cardCharge.json()).transaction;
+  const cardCredit = await fetch(`${base}/api/transactions`, { method:'POST', headers, body:JSON.stringify({ date:'2026-01-06', title:'Statement credit', amount:10, status:'cleared', direction:'income', accountId:cardAccount.id, category:'Groceries', statementCreditAllocation:'current', statementDate:'2026-01-04' }) });
+  assert.equal(cardCredit.status, 201, await cardCredit.clone().text());
+  const savedCredit = (await cardCredit.json()).transaction;
+  assert.equal(savedCredit.statementCreditAllocation, 'current');
+  assert.equal(savedCredit.statementDate, '2026-01-04');
+  const updateCredit = await fetch(`${base}/api/transactions/${savedCredit.id}`, { method:'PUT', headers, body:JSON.stringify({ ...savedCredit, title:'Updated credit' }) });
+  assert.equal(updateCredit.status, 200, await updateCredit.clone().text());
+  assert.equal((await updateCredit.json()).transaction.statementCreditAllocation, 'current');
+  const resetCredit = await fetch(`${base}/api/transactions/${savedCredit.id}`, { method:'PUT', headers, body:JSON.stringify({ ...savedCredit, statementDate:null }) });
+  assert.equal(resetCredit.status, 200, await resetCredit.clone().text());
+  assert.equal((await resetCredit.json()).transaction.statementDate, null);
+  const actualChargeResponse = await fetch(`${base}/api/transactions`, { method:'POST', headers, body:JSON.stringify({ date:'2026-01-07', title:'Actual charge', amount:5, status:'actual', direction:'expense', accountId:cardAccount.id }) });
+  assert.equal(actualChargeResponse.status, 201);
+  const actualCharge = (await actualChargeResponse.json()).transaction;
+  const statementTieOut = await fetch(`${base}/api/reconciliations`, { method:'POST', headers, body:JSON.stringify({ accountId:cardAccount.id, statementStartingDate:'2026-01-01', statementEndingDate:'2026-01-15', openingBalance:0, closingBalance:-70, clearedDelta:-70, difference:0, transactionIds:[savedCharge.id,savedCredit.id,actualCharge.id] }) });
+  assert.equal(statementTieOut.status, 201, await statementTieOut.clone().text());
+  const savedTieOut = (await statementTieOut.json()).reconciliation;
+  assert.equal(savedTieOut.statementStartingDate, '2026-01-01');
+  assert.deepEqual(savedTieOut.transactionIds, [savedCharge.id,savedCredit.id,actualCharge.id]);
+  const blockedMove = await fetch(`${base}/api/transactions/${savedCredit.id}`, { method:'PUT', headers, body:JSON.stringify({ ...savedCredit, statementDate:'2026-01-16' }) });
+  assert.equal(blockedMove.status, 400);
+  const deleteTieOut = await fetch(`${base}/api/reconciliations/${savedTieOut.id}`, { method:'DELETE', headers });
+  assert.equal(deleteTieOut.status, 204);
+  const afterUndo = await fetch(`${base}/api/transactions`, { headers });
+  const restoredTransactions = (await afterUndo.json()).transactions;
+  const restoredCredit = restoredTransactions.find((entry) => entry.id === savedCredit.id);
+  assert.equal(restoredTransactions.find((entry) => entry.id === actualCharge.id).status, 'actual');
+  assert.equal(restoredCredit.status, 'cleared');
+  assert.equal(restoredCredit.clearedOn, savedCredit.clearedOn);
+  assert.equal(restoredCredit.reconciliationId, null);
+
+
+
+
   const payment = await fetch(`${base}/api/transactions`, { method: 'POST', headers, body: JSON.stringify({ date: '2026-02-10', title: 'Card payment', amount: 75, status: 'actual', direction: 'transfer', accountId: cashAccount.id, toAccountId: cardAccount.id }) });
   assert.equal(payment.status, 201, await payment.clone().text());
   const invalidConversion = await fetch(`${base}/api/accounts/${cashAccount.id}`, { method: 'PUT', headers, body: JSON.stringify({ trackingType: 'credit' }) });
