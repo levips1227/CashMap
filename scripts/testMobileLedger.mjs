@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer } from 'vite';
+import { build } from 'esbuild';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-// Render the actual component through Vite, using representative ledger records.
-const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', optimizeDeps: { noDiscovery: true, include: [] } });
+// Render the actual component without a filesystem watcher.
+const directory = await mkdtemp(path.resolve('tmp/mobile-ledger-test-'));
+const bundle = path.join(directory, 'ledger.mjs');
+const output = await build({ entryPoints: ['src/components/MobileTransactionLedger.jsx'], bundle: true, packages: 'external', format: 'esm', platform: 'node', jsx: 'automatic', write: false });
+await writeFile(bundle, output.outputFiles[0].text);
 try {
-  const { default: Ledger } = await server.ssrLoadModule('/src/components/MobileTransactionLedger.jsx');
+  const { default: Ledger } = await import(pathToFileURL(bundle).href);
   const base = { date: '2026-10-23', amount: 42, accountBalanceAfter: 0, totalBalanceAfter: 125, status: 'actual', direction: 'expense', account: { name: 'Checking' } };
   const entries = [
     { ...base, id: 'manual-1', sourceType: 'manual', title: 'Groceries', category: 'Food' },
@@ -51,5 +57,5 @@ try {
   assert.ok(empty.includes('No transactions match'));
   console.log('Mobile ledger checks passed: selection, manual/generated/opening actions, balances, transfers, visible category and balances, and empty results.');
 } finally {
-  await server.close();
+  await rm(directory, { recursive: true, force: true });
 }

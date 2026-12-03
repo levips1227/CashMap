@@ -21,6 +21,7 @@ import {
   formatCurrencyCompact,
   formatDateLabel,
   formatMonthLabel,
+  getBudgetCarryover,
   getDefaultDateRange,
   getMonthBounds,
   getMonthKey,
@@ -706,14 +707,26 @@ function SectionNavigation({ label, value, onChange, options }) {
   </nav>;
 }
 
+function fieldValue(element) {
+  return element.type === 'checkbox' || element.type === 'radio' ? element.checked : element.value;
+}
+function rememberInitialField(map, element) {
+  if (element instanceof HTMLElement && element.matches('input, select, textarea') && !map.has(element)) map.set(element, fieldValue(element));
+}
+function hasUnsavedFields(map) {
+  return [...map].some(([element, initial]) => element.isConnected && fieldValue(element) !== initial);
+}
+
 function TransactionDialog({ children, busy, onClose, label = 'Transaction entry' }) {
   const ref = useRef(null);
+  const initialFields = useRef(new Map());
+  const dismiss = () => { if (!busy && (!hasUnsavedFields(initialFields.current) || window.confirm('Discard unsaved changes?'))) onClose(); };
   useEffect(() => {
     const dialog = ref.current;
     dialog.showModal();
     return () => dialog.close();
   }, []);
-  return <dialog ref={ref} className="transaction-dialog" aria-label={label} onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
+  return <dialog ref={ref} className="transaction-dialog" aria-label={label} onFocusCapture={(event) => rememberInitialField(initialFields.current, event.target)} onCancel={(event) => { event.preventDefault(); dismiss(); }} onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
     {children}
   </dialog>;
 }
@@ -1062,8 +1075,15 @@ function AppFooter() {
   );
 }
 
+const WORKSPACE_POSITION_KEY = 'cashmap.workspacePosition';
+function readWorkspacePosition() {
+  try { return JSON.parse(sessionStorage.getItem(WORKSPACE_POSITION_KEY) || '{}'); } catch { return {}; }
+}
+
 export default function App() {
   const [session, setSession] = useState({ status: 'loading', user: null });
+  const initialPosition = useRef(readWorkspacePosition());
+  const restoredScroll = useRef(false);
   const [data, setData] = useState({
     lookups: DEFAULT_LOOKUPS,
     households: [],
@@ -1082,13 +1102,13 @@ export default function App() {
   });
   const [inviteToken, setInviteToken] = useState(getInviteTokenFromUrl);
   const [inviteInfo, setInviteInfo] = useState(null);
-  const [filters, setFilters] = useState(getInitialFilters);
-  const [activeView, setActiveView] = useState('overview');
-  const [transactionsSection, setTransactionsSection] = useState('ledger');
+  const [filters, setFilters] = useState(() => ({ ...getInitialFilters(), ...(initialPosition.current.filters || {}) }));
+  const [activeView, setActiveView] = useState(() => VIEW_OPTIONS.some((view) => view.id === initialPosition.current.activeView) ? initialPosition.current.activeView : 'overview');
+  const [transactionsSection, setTransactionsSection] = useState(() => ['ledger', 'review', 'recurring'].includes(initialPosition.current.transactionsSection) ? initialPosition.current.transactionsSection : 'ledger');
   const [reviewAccountFilter, setReviewAccountFilter] = useState('all');
   const [plaidState, setPlaidState] = useState(null);
-  const [ledgerScope, setLedgerScope] = useState('all');
-  const [accountsSection, setAccountsSection] = useState('accounts');
+  const [ledgerScope, setLedgerScope] = useState(() => initialPosition.current.ledgerScope || 'all');
+  const [accountsSection, setAccountsSection] = useState(() => ['accounts', 'connections', 'reconcile'].includes(initialPosition.current.accountsSection) ? initialPosition.current.accountsSection : 'accounts');
   const [accountDialogOpen, setAccountDialogOpen] = useState(false);
   const [plaidAccountDraft, setPlaidAccountDraft] = useState(null);
   const [accountEditorError, setAccountEditorError] = useState('');
@@ -1096,7 +1116,7 @@ export default function App() {
   const [theme, setTheme] = useState(readThemePreference);
   const [accountDraft, setAccountDraft] = useState(getDefaultAccountDraft(DEFAULT_LOOKUPS));
   const [editingAccountId, setEditingAccountId] = useState(null);
-  const [selectedAccountId, setSelectedAccountId] = useState(null);
+  const [selectedAccountId, setSelectedAccountId] = useState(() => initialPosition.current.selectedAccountId || null);
   const [transactionEntryMode, setTransactionEntryMode] = useState('single');
   const [transactionDialogOpen, setTransactionDialogOpen] = useState(false);
   const [ruleDialogOpen, setRuleDialogOpen] = useState(false);
@@ -1119,7 +1139,7 @@ export default function App() {
   const [transactionImportFile, setTransactionImportFile] = useState(null);
   const [transactionImportInputKey, setTransactionImportInputKey] = useState(0);
   const [editingTransactionId, setEditingTransactionId] = useState(null);
-  const [ledgerSort, setLedgerSort] = useState({ key: 'date', direction: 'asc' });
+  const [ledgerSort, setLedgerSort] = useState(() => initialPosition.current.ledgerSort || { key: 'date', direction: 'asc' });
   const [selectedLedgerEntryIds, setSelectedLedgerEntryIds] = useState([]);
   const [bulkLedgerStatus, setBulkLedgerStatus] = useState('cleared');
   const [ruleDraft, setRuleDraft] = useState(getDefaultRuleDraft());
@@ -1127,7 +1147,7 @@ export default function App() {
   const [overrideDraft, setOverrideDraft] = useState(null);
   const [recurringModalRuleId, setRecurringModalRuleId] = useState(null);
   const [recurringOverrideRows, setRecurringOverrideRows] = useState([]);
-  const [loanTab, setLoanTab] = useState('manager');
+  const [loanTab, setLoanTab] = useState(() => initialPosition.current.loanTab || 'manager');
   const [debtPayoffRows, setDebtPayoffRows] = useState([]);
   const [debtPayoffLoading, setDebtPayoffLoading] = useState(false);
   const [debtPayoffExtras, setDebtPayoffExtras] = useState(getDefaultDebtPayoffExtras);
@@ -1136,7 +1156,7 @@ export default function App() {
   const [debtPayoffStorageReady, setDebtPayoffStorageReady] = useState(false);
   const debtPayoffStorageKeyRef = useRef('');
   const [budgetMonth, setBudgetMonth] = useState(() => {
-    try { const remembered = localStorage.getItem('cashmap.budgetLastMonth'); return localStorage.getItem('cashmap.budgetStartMode') !== 'current' && /^\d{4}-\d{2}$/.test(remembered || '') ? remembered : getMonthKey(getTodayKey()); } catch { return getMonthKey(getTodayKey()); }
+    try { if (/^\d{4}-\d{2}$/.test(initialPosition.current.budgetMonth || '')) return initialPosition.current.budgetMonth; const remembered = localStorage.getItem('cashmap.budgetLastMonth'); return localStorage.getItem('cashmap.budgetStartMode') !== 'current' && /^\d{4}-\d{2}$/.test(remembered || '') ? remembered : getMonthKey(getTodayKey()); } catch { return getMonthKey(getTodayKey()); }
   });
   const [budgetStartMode, setBudgetStartMode] = useState(() => { try { return localStorage.getItem('cashmap.budgetStartMode') === 'current' ? 'current' : 'remember'; } catch { return 'remember'; } });
   const [budgetVisibleMonths, setBudgetVisibleMonths] = useState(() => {
@@ -1145,7 +1165,7 @@ export default function App() {
   const [budgetSummariesCollapsed, setBudgetSummariesCollapsed] = useState(() => { try { return localStorage.getItem('cashmap.budgetSummariesCollapsed') === 'true'; } catch { return false; } });
   const [budgetPlannerRows, setBudgetPlannerRows] = useState([]);
   const budgetSaveQueue = useRef(Promise.resolve());
-  const [budgetCollapsedGroups, setBudgetCollapsedGroups] = useState([]);
+  const [budgetCollapsedGroups, setBudgetCollapsedGroups] = useState(() => Array.isArray(initialPosition.current.budgetCollapsedGroups) ? initialPosition.current.budgetCollapsedGroups : []);
   const [showHiddenBudgetItems, setShowHiddenBudgetItems] = useState(false);
   const [simplefinToken, setSimplefinToken] = useState('');
   const [simplefinName, setSimplefinName] = useState('');
@@ -1153,6 +1173,7 @@ export default function App() {
   const [showOverviewWarnings, setShowOverviewWarnings] = useState(false);
   const [reconciliationDraft, setReconciliationDraft] = useState(getDefaultReconciliationDraft());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsInitialFields = useRef(new Map());
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem('cashmap.theme', theme); } catch { /* preference storage is optional */ }
@@ -1177,6 +1198,9 @@ export default function App() {
     return () => { document.removeEventListener('click', closePopups); document.removeEventListener('keydown', closeOnEscape); };
   }, []);
   const [settingsTab, setSettingsTab] = useState('profile');
+  const [budgetSettingsTab, setBudgetSettingsTab] = useState('general');
+  const [settingsCategoryName, setSettingsCategoryName] = useState('');
+  const [settingsCategoryType, setSettingsCategoryType] = useState('expense');
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsMessage, setSettingsMessage] = useState({ type: '', message: '' });
   const [profileDraft, setProfileDraft] = useState(getDefaultProfileDraft());
@@ -1204,6 +1228,24 @@ export default function App() {
     loadWorkspace();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useEffect(() => {
+    if (session.status !== 'authenticated') return undefined;
+    const savePosition = () => {
+      try { sessionStorage.setItem(WORKSPACE_POSITION_KEY, JSON.stringify({ activeView, transactionsSection, accountsSection, loanTab, budgetMonth, filters, ledgerScope, selectedAccountId, ledgerSort, budgetCollapsedGroups, scrollX: window.scrollX, scrollY: window.scrollY, budgetScroll: document.querySelector('.budget-sheet-scroll')?.scrollLeft || 0 })); } catch { /* Position storage is optional. */ }
+    };
+    window.addEventListener('pagehide', savePosition);
+    return () => window.removeEventListener('pagehide', savePosition);
+  }, [session.status, activeView, transactionsSection, accountsSection, loanTab, budgetMonth, filters, ledgerScope, selectedAccountId, ledgerSort, budgetCollapsedGroups]);
+  useEffect(() => {
+    if (session.status !== 'authenticated' || restoredScroll.current) return undefined;
+    restoredScroll.current = true;
+    const frame = requestAnimationFrame(() => requestAnimationFrame(() => {
+      window.scrollTo(initialPosition.current.scrollX || 0, initialPosition.current.scrollY || 0);
+      const sheet = document.querySelector('.budget-sheet-scroll');
+      if (sheet) sheet.scrollLeft = initialPosition.current.budgetScroll || 0;
+    }));
+    return () => cancelAnimationFrame(frame);
+  }, [session.status]);
   useEffect(() => { if (new URLSearchParams(window.location.search).has('oauth_state_id')) { setActiveView('accounts'); setAccountsSection('connections'); } }, []);
 
   const lookups = data.lookups || DEFAULT_LOOKUPS;
@@ -1377,15 +1419,20 @@ export default function App() {
     month,
     insights: buildBudgetInsights({ budgets: data.budgets, entries: budgetProjection.allEntries, monthKey: month }),
   })), [budgetMonths, data.budgets, budgetProjection.allEntries]);
-  const budgetDisplayRows = [...budgetPlannerRows];
+  const budgetDisplayRows = budgetPlannerRows.map((row) => row.direction === 'income' && row.group !== 'Income' && !String(row.group || '').startsWith('Income: ') ? { ...row, group: 'Income' } : row);
   budgetMonthSpecs.flatMap((spec) => spec.insights.summaries).forEach((summary) => {
     if (!budgetDisplayRows.some((row) => row.direction === summary.direction && row.category.toLowerCase() === summary.category.toLowerCase())) {
       budgetDisplayRows.push({ rowId: `future-${summary.direction}-${summary.category.toLowerCase()}`, ...summary, amount: summary.hasBudget ? formatCurrency(summary.amount) : '', notes: summary.notes || '', group: summary.group && (summary.group !== 'Other' || summary.explicitGroup) ? summary.group : summary.direction === 'income' ? 'Income' : /\b(saving|emergency fund|reserve)\b/i.test(summary.category) ? 'Savings' : /\b(rent|mortgage|utility|water|power|electric|gas|internet|cell|phone|insurance|tax|loan|bill)\b/i.test(summary.category) ? 'Bills' : 'Usual Expenses' });
     }
   });
+  budgetDisplayRows.forEach((row) => { if (row.direction === 'income' && row.group !== 'Income' && !String(row.group || '').startsWith('Income: ')) row.group = 'Income'; });
   const savedBudgetGroups = data.budgetPreferences?.groups || [];
-  const budgetGroupOrder = [...new Set([...savedBudgetGroups, ...budgetDisplayRows.filter((row) => row.direction === 'expense').map((row) => row.group || 'Usual Expenses')])];
-  if (!budgetGroupOrder.includes('Income')) budgetGroupOrder.unshift('Income');
+  const budgetGroupOrder = [...new Set([...savedBudgetGroups, ...budgetDisplayRows.map((row) => row.group || (row.direction === 'income' ? 'Income' : 'Expenses'))])];
+  for (const parent of ['Income', 'Expenses']) { const index = budgetGroupOrder.indexOf(parent); if (index >= 0) budgetGroupOrder.splice(index, 1); }
+  budgetGroupOrder.unshift('Income');
+  const incomeGroups = budgetGroupOrder.filter((name) => name.startsWith('Income: '));
+  for (const name of incomeGroups) budgetGroupOrder.splice(budgetGroupOrder.indexOf(name), 1);
+  budgetGroupOrder.splice(1, 0, ...incomeGroups, 'Expenses');
   const budgetCategoryKey = (row) => `${row.direction}|${row.category.trim().toLowerCase()}`;
   const budgetCategoryOrder = data.budgetPreferences?.categoryOrder || [];
   const hiddenBudgetGroups = data.budgetPreferences?.hiddenGroups || [];
@@ -1394,7 +1441,12 @@ export default function App() {
     const index = (item) => { const found = budgetCategoryOrder.indexOf(budgetCategoryKey(item.cashMapRow)); return found < 0 ? Number.MAX_SAFE_INTEGER : found; };
     return index(left) - index(right) || left.name.localeCompare(right.name);
   }) }));
-  const actualBudgetCategoryGroups = allBudgetGroups.filter((group) => showHiddenBudgetItems || !hiddenBudgetGroups.includes(group.name)).map((group) => ({ ...group, allCategories: group.categories, categories: group.categories.filter((category) => showHiddenBudgetItems || !hiddenBudgetCategories.includes(budgetCategoryKey(category.cashMapRow))) }));
+  const categoryHasValues = (row) => budgetMonthSpecs.some((spec) => {
+    const summary = spec.insights.summaries.find((item) => item.direction === row.direction && item.category.trim().toLowerCase() === row.category.trim().toLowerCase());
+    const carryover = getBudgetCarryover({ budgets: data.budgets, transactions: budgetProjection.allEntries, category: row.category, direction: row.direction, monthKey: spec.month, mode: data.budgetPreferences?.mode || 'tracking' });
+    return Boolean(summary?.amount || summary?.actual || summary?.projectedOnly || carryover);
+  });
+  const actualBudgetCategoryGroups = allBudgetGroups.filter((group) => showHiddenBudgetItems || !hiddenBudgetGroups.includes(group.name) || group.categories.some((category) => categoryHasValues(category.cashMapRow))).map((group) => ({ ...group, allCategories: group.categories, categories: group.categories.filter((category) => showHiddenBudgetItems || !hiddenBudgetCategories.includes(budgetCategoryKey(category.cashMapRow)) || categoryHasValues(category.cashMapRow)) }));
   const reconciliationCandidates = data.transactions
     .filter((transaction) => {
       const accountId = Number(reconciliationDraft.accountId);
@@ -1675,10 +1727,10 @@ export default function App() {
   }, [settingsOpen, settingsTab, isAdmin]);
 
   useEffect(() => {
-    if (!hasActiveHousehold && activeView !== 'overview') {
+    if (session.status === 'authenticated' && !hasActiveHousehold && activeView !== 'overview') {
       setActiveView('overview');
     }
-  }, [activeView, hasActiveHousehold]);
+  }, [activeView, hasActiveHousehold, session.status]);
 
   useEffect(() => {
     if (!hasActiveHousehold || activeView !== 'loans' || loanTab !== 'payoff' || !debtPayoffStorageReady) return;
@@ -1727,7 +1779,15 @@ export default function App() {
     setBanner({ type: 'error', message: error.message || String(error) });
   }
 
+  function closeSettings() {
+    if (settingsBusy) return;
+    if (hasUnsavedFields(settingsInitialFields.current) && !window.confirm('Discard unsaved settings changes?')) return;
+    settingsInitialFields.current.clear();
+    setSettingsOpen(false);
+  }
+
   function setSettingsNotice(type, message) {
+    if (type === 'success') settingsInitialFields.current.clear();
     setSettingsMessage({ type, message });
   }
 
@@ -2318,9 +2378,8 @@ export default function App() {
   async function addBudgetPlannerCategory(name, group) {
     const category = name.trim();
     if (!category) return false;
-    const direction = group === 'Income' ? 'income' : 'expense';
-    const key = `${direction}|${category.toLowerCase()}`;
-    if (budgetDisplayRows.some((row) => `${row.direction}|${row.category.trim().toLowerCase()}` === key)) { setBanner({ type: 'error', message: 'That category already exists.' }); return false; }
+    const direction = group === 'Income' || group.startsWith('Income: ') ? 'income' : 'expense';
+    if (data.budgets.some((row) => row.direction === direction && row.category.trim().toLowerCase() === category.toLowerCase())) { setBanner({ type: 'error', message: `That ${direction} category already exists.` }); return false; }
     try {
       const payload = { scope: 'default', category, direction, mode: direction === 'income' ? 'goal' : 'limit', amount: 0, notes: '', group, explicitGroup: true, carryover: false };
       const save = () => budgetApi.saveBudgetPlanner([payload]);
@@ -2330,6 +2389,20 @@ export default function App() {
       setData((current) => ({ ...current, budgets: response.budgets }));
       return true;
     } catch (error) { setFailure(error); return false; }
+  }
+
+  async function setCategoryType(name, newDirection) {
+    setSettingsBusy(true);
+    setSettingsMessage({ type: '', message: '' });
+    try {
+      const save = () => budgetApi.editBudgetStructure({ kind: 'category', action: 'retype', name, direction: newDirection, newDirection });
+      const pending = budgetSaveQueue.current.then(save, save);
+      budgetSaveQueue.current = pending;
+      await pending;
+      await loadWorkspace();
+      setSettingsNotice('success', `Category type updated for ${name}.`);
+    } catch (error) { setSettingsNotice('error', error.message || 'Could not update category type.'); }
+    finally { setSettingsBusy(false); }
   }
 
   async function updateBudgetPreferences(change) {
@@ -2346,15 +2419,16 @@ export default function App() {
     } catch (error) { setFailure(error); return false; }
   }
 
-  async function addBudgetGroup(name) {
-    const group = name.trim();
-    if (!group || group.toLowerCase() === 'income') return false;
+  async function addBudgetGroup(name, parent = 'Expenses') {
+    const rawGroup = name.trim();
+    const group = parent === 'Income' ? `Income: ${rawGroup}` : rawGroup;
+    if (!rawGroup || ['income', 'expenses'].includes(rawGroup.toLowerCase())) { setBanner({ type: 'error', message: 'Choose a group name other than Income or Expenses.' }); return false; }
     try {
       if (budgetGroupOrder.some((existing) => existing.toLowerCase() === group.toLowerCase())) {
         setBanner({ type: 'error', message: 'A group with that name already exists.' });
         return false;
       }
-      return await updateBudgetPreferences((preferences) => ({ groups: [...new Set([...(preferences.groups || []), ...budgetGroupOrder, group])] }));
+      return await updateBudgetPreferences((preferences) => ({ groups: [...new Set([group, ...(preferences.groups || []), ...budgetGroupOrder])] }));
     } catch (error) { setFailure(error); return false; }
   }
 
@@ -2607,9 +2681,12 @@ export default function App() {
 
   async function editBudgetItem(kind, action, item) {
     const name = kind === 'group' ? item.name : item.category;
-    const newName = action === 'rename' ? window.prompt(`Rename ${kind}`, name)?.trim() : '';
+    const incomeGroup = kind === 'group' && name.startsWith('Income: ');
+    const displayName = incomeGroup ? name.slice(8) : name;
+    const enteredName = action === 'rename' ? window.prompt(`Rename ${kind}`, displayName)?.trim() : '';
+    const newName = enteredName && incomeGroup ? `Income: ${enteredName.replace(/^Income: /, '')}` : enteredName;
     if (action === 'rename' && (!newName || newName === name)) return;
-    if (action === 'delete' && !window.confirm(kind === 'group' ? `Delete the group "${name}"? Its categories will move to Other; their activity and budgets will be kept.` : `Delete "${name}" and its budget amounts? Categories with transaction or recurring history cannot be deleted; use Hide instead.`)) return;
+    if (action === 'delete' && !window.confirm(kind === 'group' ? `Delete the group "${name}"? Its categories will move to the parent group; their activity and budgets will be kept.` : `Delete "${name}" and its budget amounts? Categories with transaction or recurring history cannot be deleted; use Hide instead.`)) return;
     try {
       const categories = kind === 'group' ? item.categories.map((category) => category.cashMapRow.category) : undefined;
       const save = () => budgetApi.editBudgetStructure({ kind, action, name, newName, direction: item.direction, categories });
@@ -2621,6 +2698,7 @@ export default function App() {
   }
 
   function setBudgetItemHidden(kind, item) {
+    if (kind === 'category' && !hiddenBudgetCategories.includes(budgetCategoryKey(item)) && categoryHasValues(item)) { setBanner({ type: 'error', message: 'Only categories with no budget, activity, or balance in the displayed months can be hidden.' }); return Promise.resolve(false); }
     const field = kind === 'group' ? 'hiddenGroups' : 'hiddenCategories';
     const key = kind === 'group' ? item.name : budgetCategoryKey(item);
     return updateBudgetPreferences((preferences) => {
@@ -2629,13 +2707,21 @@ export default function App() {
     });
   }
 
+  async function restoreBudgetCategory(row, group) {
+    if (row.group !== group && !await saveBudgetCategory(row.rowId, { group })) return false;
+    const key = budgetCategoryKey(row);
+    return updateBudgetPreferences((preferences) => ({ hiddenCategories: (preferences.hiddenCategories || []).filter((item) => item !== key) }));
+  }
+
   function reorderBudgetGroup(source, target, direction) {
-    return updateBudgetPreferences(() => ({ groups: reorderGroups(budgetGroupOrder, source, target, direction) }));
+    const income = source.startsWith('Income: ');
+    const siblings = budgetGroupOrder.filter((name) => name !== 'Income' && name !== 'Expenses' && name.startsWith('Income: ') === income);
+    return updateBudgetPreferences(() => ({ groups: [...budgetGroupOrder.filter((name) => !siblings.includes(name)), ...reorderGroups(siblings, source, target, direction)] }));
   }
 
   async function reorderBudgetCategory(row, targetRow, destinationGroup, after = false) {
-    if (row.direction === 'income' ? destinationGroup !== 'Income' : destinationGroup === 'Income') { setBanner({ type: 'error', message: 'Income and expense categories cannot be moved between each other.' }); return; }
-    if (row.direction === 'expense' && row.group !== destinationGroup && !await saveBudgetCategory(row.rowId, { group: destinationGroup })) return;
+    if (row.direction === 'income' ? !(destinationGroup === 'Income' || destinationGroup.startsWith('Income: ')) : (destinationGroup === 'Income' || destinationGroup.startsWith('Income: '))) { setBanner({ type: 'error', message: 'Income and expense categories cannot be moved between each other.' }); return; }
+    if (row.group !== destinationGroup && !await saveBudgetCategory(row.rowId, { group: destinationGroup })) return;
     const keys = allBudgetGroups.flatMap((group) => group.categories.map((category) => budgetCategoryKey(category.cashMapRow)));
     const source = budgetCategoryKey(row);
     const remaining = keys.filter((key) => key !== source);
@@ -2645,7 +2731,7 @@ export default function App() {
   }
 
   function moveBudgetCategory(row, direction) {
-    const group = allBudgetGroups.find((item) => item.name === (row.direction === 'income' ? 'Income' : row.group));
+    const group = allBudgetGroups.find((item) => item.name === (row.group || (row.direction === 'income' ? 'Income' : 'Expenses')));
     if (!group) return;
     const rows = group.categories.map((item) => item.cashMapRow);
     const index = rows.findIndex((item) => budgetCategoryKey(item) === budgetCategoryKey(row));
@@ -2830,6 +2916,14 @@ export default function App() {
     setPlaidAccountDraft({ connectionId:connection.id, remoteId:remote.id });
     setAccountDraft({ ...getDefaultAccountDraft(lookups), name:remote.name, institution:connection.name, trackingType:remote.type === 'credit' ? 'credit' : 'cash', accountType:remote.subtype === 'savings' && lookups.cashAccountTypes.includes('Savings') ? 'Savings' : lookups.cashAccountTypes[0] });
     setAccountDialogOpen(true);
+  }
+
+  async function saveBudgetActivityTransaction(entry, draft) {
+    const payload = buildTransactionPayload(draft);
+    if (entry.sourceType === 'manual') await budgetApi.updateTransaction(entry.id, payload);
+    else if (entry.isGenerated) await budgetApi.createTransaction(payload);
+    else throw new Error('This transaction cannot be edited here.');
+    await loadWorkspace();
   }
 
   function editTransaction(transaction) {
@@ -3154,6 +3248,7 @@ export default function App() {
     }
   }
 
+  if (session.status === 'loading') return <div role="status" className="empty-state">{banner.type === 'error' ? <><p>{banner.message}</p><button type="button" className="soft-button" onClick={loadWorkspace}>Try again</button></> : 'Loading your workspace...'}</div>;
   if (session.status !== 'authenticated') {
     return (
       <AuthView
@@ -3592,7 +3687,7 @@ export default function App() {
       ) : null}
 
       {hasActiveHousehold && activeView === 'transactions' && <SectionNavigation label="Transactions sections" value={transactionsSection} onChange={setTransactionsSection} options={[["ledger", "Ledger"], ["review", `Review Transactions (${plaidReviewCount + simplefinReviewCount})`], ["recurring", "Recurring Payments"]]} />}
-      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} />}
+      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} />}
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && simplefinReviewCount > 0 && <section className="panel">{(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review' && (reviewAccountFilter === 'all' || Number(item.accountId) === Number(reviewAccountFilter))).map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}</section>}
       {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Account Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
 
@@ -4618,7 +4713,7 @@ export default function App() {
                   })}
                 </div>
                 <div className="budget-table-tools"><button type="button" onClick={() => setShowHiddenBudgetItems((value) => !value)}>{showHiddenBudgetItems ? 'Hide hidden items' : 'Show hidden items'}</button></div>
-                <ActualBudgetTable categoryGroups={actualBudgetCategoryGroups} totalGroups={allBudgetGroups} accounts={data.accounts} monthSpecs={budgetMonthSpecs} budgets={data.budgets} transactions={budgetProjection.allEntries} mode={data.budgetPreferences?.mode || 'tracking'} collapsedGroups={budgetCollapsedGroups} onToggleGroup={(group) => setBudgetCollapsedGroups((current) => current.includes(group) ? current.filter((item) => item !== group) : [...current, group])} onRowChange={saveBudgetCategory} onSaveAmount={saveBudgetCell} onMonthAction={applyBudgetMonthAction} onAddGroup={addBudgetGroup} onAddCategory={addBudgetPlannerCategory} onGroupChange={(rowId, group) => saveBudgetCategory(rowId, { group })} groupOptions={budgetGroupOrder} hiddenGroups={hiddenBudgetGroups} hiddenCategories={hiddenBudgetCategories} onEditGroup={(action, group) => editBudgetItem('group', action, allBudgetGroups.find((item) => item.name === group.name))} onEditCategory={(action, row) => editBudgetItem('category', action, row)} onHideGroup={(group) => setBudgetItemHidden('group', group)} onHideCategory={(row) => setBudgetItemHidden('category', row)} onReorderGroup={reorderBudgetGroup} onReorderCategory={reorderBudgetCategory} onMoveCategory={moveBudgetCategory} onSortGroup={(group, reverse) => sortBudgetGroup(allBudgetGroups.find((item) => item.name === group.name), reverse)} />
+                <ActualBudgetTable onRestoreCategory={restoreBudgetCategory} categoryHasValues={categoryHasValues} categoryOptions={categoryOptions} onSaveTransaction={saveBudgetActivityTransaction} categoryGroups={actualBudgetCategoryGroups} totalGroups={allBudgetGroups} accounts={data.accounts} monthSpecs={budgetMonthSpecs} budgets={data.budgets} transactions={budgetProjection.allEntries} mode={data.budgetPreferences?.mode || 'tracking'} collapsedGroups={budgetCollapsedGroups} onToggleGroup={(group) => setBudgetCollapsedGroups((current) => current.includes(group) ? current.filter((item) => item !== group) : [...current, group])} onRowChange={saveBudgetCategory} onSaveAmount={saveBudgetCell} onMonthAction={applyBudgetMonthAction} onAddGroup={addBudgetGroup} onAddCategory={addBudgetPlannerCategory} onGroupChange={(rowId, group) => saveBudgetCategory(rowId, { group })} groupOptions={budgetGroupOrder} hiddenGroups={hiddenBudgetGroups} hiddenCategories={hiddenBudgetCategories} onEditGroup={(action, group) => editBudgetItem('group', action, allBudgetGroups.find((item) => item.name === group.name))} onEditCategory={(action, row) => editBudgetItem('category', action, row)} onHideGroup={(group) => setBudgetItemHidden('group', group)} onHideCategory={(row) => setBudgetItemHidden('category', row)} onReorderGroup={reorderBudgetGroup} onReorderCategory={reorderBudgetCategory} onMoveCategory={moveBudgetCategory} onSortGroup={(group, reverse) => sortBudgetGroup(allBudgetGroups.find((item) => item.name === group.name), reverse)} />
               </div></div>
             </div>
           </SectionCard>
@@ -4808,14 +4903,14 @@ export default function App() {
       <AppFooter />
 
       {settingsOpen ? (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title" onFocusCapture={(event) => { if (event.target.closest('form')) rememberInitialField(settingsInitialFields.current, event.target); }} onClick={(event) => { if (event.target === event.currentTarget) closeSettings(); }} onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeSettings(); } }}>
           <section className={`settings-modal panel${settingsTab === 'admin-households' ? ' settings-modal-wide' : ''}`}>
             <div className="panel-head">
               <div>
                 <div className="kicker">Workspace Settings</div>
                 <h2 id="settings-title">Settings</h2>
               </div>
-              <button type="button" className="soft-button" onClick={() => setSettingsOpen(false)}>
+              <button type="button" className="soft-button" onClick={closeSettings}>
                 Close
               </button>
             </div>
@@ -4871,6 +4966,8 @@ export default function App() {
 
             {settingsTab === 'budget' ? (
               <div className="settings-section">
+                <div className="settings-tabs" role="tablist" aria-label="Budget settings"><button type="button" role="tab" aria-selected={budgetSettingsTab === 'general'} className={`soft-button${budgetSettingsTab === 'general' ? ' active' : ''}`} onClick={() => setBudgetSettingsTab('general')}>General</button><button type="button" role="tab" aria-selected={budgetSettingsTab === 'categories'} className={`soft-button${budgetSettingsTab === 'categories' ? ' active' : ''}`} onClick={() => setBudgetSettingsTab('categories')}>Categories</button></div>
+                {budgetSettingsTab === 'general' ? <>
                 <h3>Budget method</h3>
                 <p className="budget-help">Choose how category balances behave month to month. Tracking shows each month independently. Envelope carries unspent category balances forward, following Actual Budget’s envelope model.</p>
                 <Field label="Budgeting method">
@@ -4886,7 +4983,8 @@ export default function App() {
                 <p className="field-hint">Month count and opening month are saved on this device. Phones show one month at a time.</p>
                 <label className="budget-settings-check"><input type="checkbox" checked={showHiddenBudgetItems} onChange={(event) => setShowHiddenBudgetItems(event.target.checked)} /> Show hidden groups and categories</label>
                 <label className="budget-settings-check"><input type="checkbox" checked={budgetSummariesCollapsed} onChange={(event) => setBudgetSummariesCollapsed(event.target.checked)} /> Collapse month summaries</label>
-                <div className="form-actions"><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups([])}>Expand all groups</button><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups(budgetGroupOrder)}>Collapse all groups</button></div>
+                <div className="form-actions"><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups([])}>Expand all groups</button><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups([...budgetGroupOrder, 'Expenses'])}>Collapse all groups</button></div>
+                </> : <div className="budget-category-settings"><h3>Categories</h3><p className="budget-help">Choose whether each category belongs under income or expenses. Transaction cash flow stays unchanged. When both types share a name, transactions use their cash-flow direction to choose between them.</p><form className="budget-category-settings-add" onSubmit={async (event) => { event.preventDefault(); if (await addBudgetPlannerCategory(settingsCategoryName, settingsCategoryType === 'income' ? 'Income' : 'Usual Expenses')) { setSettingsCategoryName(''); setSettingsNotice('success', 'Category added.'); } else setSettingsNotice('error', 'Could not add category. Check that the name is unique within its type.'); }}><input aria-label="New category name" placeholder="New category name" required value={settingsCategoryName} onChange={(event) => setSettingsCategoryName(event.target.value)} /><select aria-label="New category type" value={settingsCategoryType} onChange={(event) => setSettingsCategoryType(event.target.value)}><option value="expense">Expense</option><option value="income">Income</option></select><button type="submit" className="primary-button" disabled={settingsBusy}>Add category</button></form><div className="budget-category-settings-list">{categoryOptions.flatMap((name) => { const directions = [...new Set(data.budgets.filter((item) => item.category.trim().toLowerCase() === name.toLowerCase()).map((item) => item.direction).filter((type) => type === 'income' || type === 'expense'))]; return (directions.length ? directions : ['']).map((type) => <label key={`${name}|${type}`}><span>{name}{directions.length > 1 ? ` (${type})` : ''}</span><select aria-label={`Type for ${name}${type ? ` ${type}` : ''}`} value={type} disabled={settingsBusy} onChange={(event) => setCategoryType(name, event.target.value)}><option value="" disabled>Choose type</option><option value="income" disabled={directions.length > 1 && type !== 'income'}>Income</option><option value="expense" disabled={directions.length > 1 && type !== 'expense'}>Expense</option></select></label>); })}</div></div>}
               </div>
             ) : null}
 
@@ -5666,7 +5764,7 @@ export default function App() {
       ) : null}
 
       {archiveConfirm.open ? (
-        <div className="modal-backdrop modal-backdrop-nested" role="dialog" aria-modal="true" aria-labelledby="archive-household-title">
+        <div className="modal-backdrop modal-backdrop-nested" role="dialog" aria-modal="true" aria-labelledby="archive-household-title" onClick={(event) => { if (event.target === event.currentTarget && !settingsBusy) setArchiveConfirm({ open: false, checked: false, householdId: null, householdName: '' }); }} onKeyDown={(event) => { if (event.key === 'Escape' && !settingsBusy) { event.preventDefault(); event.stopPropagation(); setArchiveConfirm({ open: false, checked: false, householdId: null, householdName: '' }); } }}>
           <section className="confirm-modal panel">
             <div className="panel-head">
               <div>

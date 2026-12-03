@@ -32,6 +32,17 @@ test('both sides of a card payment match the same transfer and retries cannot cr
   assert.throws(() => resolvePlaidItem(db, 2, 1, card.id, 'ignore'), /not found/);
 }));
 
+test('ignored items restore to their previous review state without modifying the ledger', () => withDb(db => {
+  applyPlaidUpdates(db, 1, 1, '', updates([{ transaction_id:'ignored-id', account_id:'bank', date:'2026-02-01', amount:5, name:'Shop' }], 'next'));
+  const id = db.state.plaidImportItems[0].id;
+  const transactions = JSON.stringify(db.state.transactions);
+  resolvePlaidItem(db, 1, 1, id, 'ignore');
+  assert.equal(db.state.plaidImportItems[0].workflow, 'ignored');
+  resolvePlaidItem(db, 1, 1, id, 'restore');
+  assert.equal(db.state.plaidImportItems[0].workflow, 'review');
+  assert.equal(JSON.stringify(db.state.transactions), transactions);
+}));
+
 test('invalid sync is atomic and replaying a transaction does not duplicate it', () => withDb(db => {
   const entry = { transaction_id:'id', account_id:'bank', date:'2026-02-01', amount:5, name:'Shop' };
   const before = readFileSync(db.path, 'utf8');

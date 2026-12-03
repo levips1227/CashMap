@@ -77,6 +77,11 @@ try {
   assert.equal(renamed.budgets.length, 2);
   assert.ok(renamed.budgets.every((budget) => budget.category === 'Groceries'));
   assert.deepEqual(renamed.preferences.categoryOrder, ['expense|groceries']);
+  const retype = await fetch(`${base}/api/budget/structure`, { method: 'POST', headers, body: JSON.stringify({ kind: 'category', action: 'retype', name: 'Groceries', direction: 'income', newDirection: 'income' }) });
+  assert.equal(retype.status, 200, await retype.clone().text());
+  assert.ok((await retype.json()).budgets.every((budget) => budget.direction === 'income'));
+  const retypeBack = await fetch(`${base}/api/budget/structure`, { method: 'POST', headers, body: JSON.stringify({ kind: 'category', action: 'retype', name: 'Groceries', direction: 'expense', newDirection: 'expense' }) });
+  assert.equal(retypeBack.status, 200, await retypeBack.clone().text());
   const accountRequest = async (payload) => fetch(`${base}/api/accounts`, { method: 'POST', headers, body: JSON.stringify(payload) });
   const cashResponse = await accountRequest({ name: 'Test checking', trackingType: 'cash', openingBalance: 1000, openingBalanceDate: '2026-01-01' });
   assert.equal(cashResponse.status, 201, await cashResponse.clone().text());

@@ -560,22 +560,33 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
     && (entry.direction === 'income' || entry.direction === 'expense')
   ));
 
+  const categoryDirections = new Map();
+  budgets.forEach((budget) => {
+    if (!['income', 'expense'].includes(budget.direction)) return;
+    const key = normalizeCategoryKey(budget.category);
+    const directions = categoryDirections.get(key) || new Set();
+    directions.add(budget.direction);
+    categoryDirections.set(key, directions);
+  });
   const totalsByBucket = new Map();
   relevantEntries.forEach((entry) => {
-    const bucketKey = bucketKeyFor(entry.direction, entry.category);
+    const directions = categoryDirections.get(normalizeCategoryKey(entry.category));
+    const direction = directions?.size === 1 ? [...directions][0] : entry.direction;
+    const amount = Number(entry.amount) * (entry.direction === direction ? 1 : -1);
+    const bucketKey = bucketKeyFor(direction, entry.category);
     const existing = totalsByBucket.get(bucketKey) || {
       actual: 0,
       projectedOnly: 0,
       totalProjected: 0,
       category: normalizeCategory(entry.category),
-      direction: entry.direction,
+      direction,
     };
     if (entry.status !== 'cleared') {
-      existing.projectedOnly = roundMoney(existing.projectedOnly + entry.amount);
+      existing.projectedOnly = roundMoney(existing.projectedOnly + amount);
     } else {
-      existing.actual = roundMoney(existing.actual + entry.amount);
+      existing.actual = roundMoney(existing.actual + amount);
     }
-    existing.totalProjected = roundMoney(existing.totalProjected + entry.amount);
+    existing.totalProjected = roundMoney(existing.totalProjected + amount);
     totalsByBucket.set(bucketKey, existing);
   });
 
@@ -705,6 +716,7 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
 function getBudgetBalanceAtMonth({ budgets, transactions, category, direction, monthKey, mode = 'tracking' }) {
   if (direction !== 'expense') return 0;
   const key = String(category || '').trim().toLowerCase();
+  const ambiguous = new Set(budgets.filter((item) => String(item.category || '').trim().toLowerCase() === key && ['income', 'expense'].includes(item.direction)).map((item) => item.direction)).size > 1;
   const relevantDates = [
     ...budgets.filter((item) => String(item.category || '').trim().toLowerCase() === key).map((item) => item.month || String(item.createdAt || '').slice(0, 7)),
     ...transactions.filter((item) => String(item.category || '').trim().toLowerCase() === key).map((item) => String(item.date || '').slice(0, 7)),
@@ -725,7 +737,7 @@ function getBudgetBalanceAtMonth({ budgets, transactions, category, direction, m
     const startingBalance = mode === 'envelope' || previousCarryover ? available : 0;
     const spent = transactions.filter((item) => String(item.date || '').startsWith(month)
       && String(item.category || '').trim().toLowerCase() === key
-      && item.direction === direction && item.status !== 'void').reduce((sum, item) => sum + Number(item.amount || 0), 0);
+      && ['income', 'expense'].includes(item.direction) && (!ambiguous || item.direction === direction) && item.status !== 'void').reduce((sum, item) => sum + Number(item.amount || 0) * (item.direction === direction ? 1 : -1), 0);
     available = Math.round((startingBalance + budgeted - spent) * 100) / 100;
     previousCarryover = Boolean(override?.carryover ?? (ongoingIsActive ? ongoing?.carryover : false));
   }

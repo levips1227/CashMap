@@ -5,9 +5,9 @@
  */
 export function toActualCategoryGroups(rows, orderedGroupNames) {
   return orderedGroupNames.map((groupName, groupIndex) => {
-    const direction = groupName === 'Income' ? 'income' : 'expense';
+    const direction = groupName === 'Income' || groupName.startsWith('Income: ') ? 'income' : 'expense';
     const categories = rows
-      .filter((row) => row.direction === direction && (direction === 'income' || (row.group || 'Usual Expenses') === groupName))
+      .filter((row) => row.direction === direction && ((row.group || (direction === 'income' ? 'Income' : 'Expenses')) === groupName))
       .map((row, sortOrder) => ({
         id: row.rowId,
         name: row.category,

@@ -784,6 +784,52 @@ export function editBudgetStructure(db, householdId, edit) {
   const target = key(edit.newName);
   if (edit.kind === 'category') {
     const matches = (record) => belongs(record) && record.direction === edit.direction && key(record.category) === original;
+    if (edit.action === 'retype') {
+      let records = state.budgets.filter((item) => belongs(item) && key(item.category) === original);
+      const slots = new Map();
+      for (const item of records) {
+        const slot = `${item.scope || 'default'}|${item.month || ''}`;
+        const entries = slots.get(slot) || [];
+        entries.push(item);
+        slots.set(slot, entries);
+      }
+      const removeIds = new Set();
+      for (const [slot, entries] of slots) {
+        if (entries.length < 2) continue;
+        const amounts = [...new Set(entries.map((item) => Number(item.amount || 0)).filter((amount) => amount !== 0))];
+        if (amounts.length > 1) {
+          const error = new Error(`This category has different nonzero budgets for ${slot.startsWith('month|') ? slot.slice(6) : 'its default budget'}. Change one amount before selecting a type.`);
+          error.status = 409;
+          throw error;
+        }
+        const kept = entries.find((item) => Number(item.amount || 0) !== 0 && item.direction === edit.newDirection)
+          || entries.find((item) => Number(item.amount || 0) !== 0)
+          || entries.find((item) => item.direction === edit.newDirection) || entries[0];
+        const notes = [...new Set(entries.map((item) => String(item.notes || '').trim()).filter(Boolean))];
+        kept.notes = notes.join('\n');
+        entries.filter((item) => item !== kept).forEach((item) => removeIds.add(item.id));
+      }
+      if (removeIds.size) {
+        state.budgets = state.budgets.filter((item) => !removeIds.has(item.id));
+        records = records.filter((item) => !removeIds.has(item.id));
+      }
+      if (!records.length) {
+        const id = state.counters.budgets || 1; state.counters.budgets = id + 1;
+        records.push({ id, householdId: owner, scope: 'default', month: null, category: edit.name, amount: 0, notes: '', carryover: false, createdAt: nowIso() });
+        state.budgets.push(records[0]);
+      }
+      for (const item of records) {
+        item.direction = edit.newDirection;
+        item.mode = edit.newDirection === 'income' ? 'goal' : 'limit';
+        item.group = edit.newDirection === 'income' ? 'Income' : (item.group && item.group !== 'Income' ? item.group : 'Usual Expenses');
+        item.explicitGroup = true;
+        if (edit.newDirection === 'income') item.carryover = false;
+        item.updatedAt = nowIso();
+      }
+      if (prefs) for (const field of ['categoryOrder', 'hiddenCategories']) if (Array.isArray(prefs[field])) {
+        prefs[field] = [...new Set(prefs[field].map((item) => ['income', 'expense'].some((direction) => item === `${direction}|${original}`) ? `${edit.newDirection}|${original}` : item))];
+      }
+    }
     const used = state.transactions.some(matches) || state.recurringRules.some(matches);
     if (edit.action === 'delete' && (used || state.recurringOverrides.some((item) => belongs(item) && key(item.category) === original))) throw new Error('This category has transaction or recurring activity. Hide it instead to preserve that history.');
     if (edit.action === 'rename') {
@@ -795,26 +841,27 @@ export function editBudgetStructure(db, householdId, edit) {
     } else if (edit.action === 'delete') {
       state.budgets = state.budgets.filter((item) => !matches(item));
     }
-    if (prefs) {
+    if (prefs && edit.action !== 'retype') {
       const oldKey = `${edit.direction}|${original}`;
       const newKey = `${edit.direction}|${target}`;
       for (const field of ['categoryOrder', 'hiddenCategories']) if (Array.isArray(prefs[field])) prefs[field] = edit.action === 'delete' ? prefs[field].filter((item) => item !== oldKey) : prefs[field].map((item) => item === oldKey ? newKey : item);
     }
   } else {
-    const destination = edit.action === 'delete' ? 'Other' : edit.newName;
-    if (key(destination) === 'income') throw new Error('Income is reserved for income categories.');
+    const incomeGroup = edit.name.startsWith('Income: ');
+    const destination = edit.action === 'delete' ? (incomeGroup ? 'Income' : 'Expenses') : edit.newName;
+    if (edit.action !== 'delete' && key(destination) === 'income') throw new Error('Income is reserved for income categories.');
     if (edit.action === 'rename' && original !== target && (state.budgets.some((item) => belongs(item) && key(item.group) === target) || prefs?.groups?.some((item) => key(item) === target))) throw new Error('A group with that name already exists.');
     const names = new Set((edit.categories || []).map(key));
-    const matching = state.budgets.filter((item) => belongs(item) && item.direction === 'expense' && ((key(item.group) === original && (original !== 'other' || item.explicitGroup)) || names.has(key(item.category))));
+    const matching = state.budgets.filter((item) => belongs(item) && item.direction === (incomeGroup ? 'income' : 'expense') && ((key(item.group) === original && (original !== 'other' || item.explicitGroup)) || names.has(key(item.category))));
     matching.forEach((item) => { item.group = destination; item.explicitGroup = true; });
     for (const name of edit.categories || []) {
       if (!matching.some((item) => key(item.category) === key(name))) {
         const id = state.counters.budgets || 1; state.counters.budgets = id + 1;
-        state.budgets.push({ id, householdId: owner, scope: 'default', month: null, category: name, direction: 'expense', mode: 'limit', amount: 0, notes: '', group: destination, explicitGroup: true, carryover: false, createdAt: nowIso(), updatedAt: nowIso() });
+        state.budgets.push({ id, householdId: owner, scope: 'default', month: null, category: name, direction: incomeGroup ? 'income' : 'expense', mode: incomeGroup ? 'goal' : 'limit', amount: 0, notes: '', group: destination, explicitGroup: true, carryover: false, createdAt: nowIso(), updatedAt: nowIso() });
       }
     }
     if (prefs) {
-      prefs.groups = [...new Set((prefs.groups || []).map((item) => key(item) === original ? destination : item))];
+      prefs.groups = edit.action === 'delete' ? (prefs.groups || []).filter((item) => key(item) !== original) : [...new Set((prefs.groups || []).map((item) => key(item) === original ? destination : item))];
       prefs.hiddenGroups = (prefs.hiddenGroups || []).filter((item) => key(item) !== original);
     }
   }

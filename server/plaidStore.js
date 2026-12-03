@@ -119,8 +119,9 @@ export function resolvePlaidItem(db, householdId, connectionId, itemId, action, 
   return mutate(db, (state) => {
     const connection = requireConnection(state, householdId, connectionId);
     const item = state.plaidImportItems.find((record) => record.householdId === householdId && record.connectionId === connection.id && record.id === Number(itemId));
+    if (item && item.workflow === 'ignored' && action === 'restore') { item.workflow = item.ignoredWorkflow || (item.matchedTransactionId ? 'changed' : 'review'); delete item.ignoredWorkflow; item.updatedAt = now(); return { itemId: item.id }; }
     if (!item || !['review', 'changed', 'removed-linked'].includes(item.workflow)) throw new PlaidReviewError('This Plaid item is no longer awaiting review.');
-    if (action === 'ignore') { item.workflow = 'ignored'; item.updatedAt = now(); return { itemId: item.id }; }
+    if (action === 'ignore') { item.ignoredWorkflow = item.workflow; item.workflow = 'ignored'; item.updatedAt = now(); return { itemId: item.id }; }
     if (item.workflow === 'removed-linked') throw new PlaidReviewError('This bank item was removed. Keep the ledger entry or edit it separately.');
     const accountId = Number(connection.mappings?.[item.externalAccountId] || 0);
     const account = state.accounts.find((record) => record.householdId === householdId && record.id === accountId);

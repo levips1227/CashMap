@@ -1788,7 +1788,7 @@ export default function LoanManagerMock() {
 
       {/* Settings overlay */}
       {settingsOpen && (
-        <div className="fixed inset-0 z-20 bg-gray-500/20 flex items-center justify-center">
+        <div className="fixed inset-0 z-20 bg-gray-500/20 flex items-center justify-center" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={(event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || window.confirm('Discard the password changes?'))) setSettingsOpen(false); }}>
           <div className="w-[460px] max-w-[92vw] rounded-2xl bg-white shadow-xl border p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="font-semibold">User Settings</div>
@@ -1829,7 +1829,7 @@ export default function LoanManagerMock() {
 
       {/* New Loan modal */}
       {nlOpen && (
-        <div className="fixed inset-0 z-30 bg-black/40 flex items-center justify-center px-3 py-6">
+        <div className="fixed inset-0 z-30 bg-black/40 flex items-center justify-center px-3 py-6" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={(event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || window.confirm('Discard the new loan?'))) toggleNewLoan(); }}>
           <div className="w-[980px] max-w-[96vw] max-h-[90vh] overflow-y-auto rounded-2xl bg-white shadow-2xl border">
             <div className="px-4 py-3 border-b flex items-center justify-between sticky top-0 bg-white/95 backdrop-blur">
               <div className="font-semibold text-lg">New Loan</div>
@@ -1942,7 +1942,7 @@ export default function LoanManagerMock() {
 
       {/* Create Payment modal */}
       {paymentModalOpen && (
-        <div className="fixed inset-0 z-30 bg-black/40 flex items-center justify-center px-3 py-6">
+        <div className="fixed inset-0 z-30 bg-black/40 flex items-center justify-center px-3 py-6" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={(event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || window.confirm('Discard the payment?'))) setPaymentModalOpen(false); }}>
           <div className="w-[880px] max-w-[96vw] rounded-2xl bg-white shadow-2xl border">
             <div className="px-4 py-3 flex items-center justify-between bg-white rounded-t-2xl border-b">
               <div className="font-semibold text-lg">Post Payment</div>
@@ -1989,7 +1989,7 @@ export default function LoanManagerMock() {
 
       {/* Admin overlay (editable & savable) */}
       {adminOpen && isAdmin && (
-        <div className="fixed inset-0 z-20 bg-gray-500/20 flex items-center justify-center">
+        <div className="fixed inset-0 z-20 bg-gray-500/20 flex items-center justify-center" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={(event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || window.confirm('Discard unsaved admin changes?'))) setAdminOpen(false); }}>
           <div className="w-[920px] max-w-[95vw] rounded-2xl bg-white shadow-xl border p-4 space-y-4">
             <div className="flex items-center justify-between mb-1">
               <div className="font-semibold">Admin</div>

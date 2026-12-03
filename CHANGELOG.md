@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.10.5
+
+- Reworked budget rows with fixed Income and Expenses parents, optional subgroups, separate totals, clearer column labels and in-place transaction editing. Categories can move to a parent when a subgroup is deleted.
+- Added category management in budget settings, inline creation during Plaid review, hidden-category recovery, and automatic display of categories with values in the visible months.
+- Use category type to group opposite-flow activity, so refunds offset their expense category. When income and expense categories share a name, transaction direction determines which category receives the activity.
+- Added an ignored Plaid transactions list with restore to review, and improved dialog dismissal and unsaved-change warnings.
+- Restore the active workspace view and position after refresh while the existing session remains valid.
+- Added focused budget, category and server checks and removed filesystem watcher dependencies from rendering checks.
+
 ## 1.10.4
 
 - Prevent incomplete projection dates and budget months from crashing the page while typing.

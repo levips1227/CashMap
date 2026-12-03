@@ -1945,15 +1945,16 @@ app.post('/api/budget/structure', requireAuth, requireHouseholdWriteAccess, (req
   try {
     const kind = req.body?.kind;
     const action = req.body?.action;
-    assert(['group', 'category'].includes(kind) && ['rename', 'delete'].includes(action), 'Invalid budget operation.');
+    assert(['group', 'category'].includes(kind) && ['rename', 'delete', 'retype'].includes(action) && !(kind === 'group' && action === 'retype'), 'Invalid budget operation.');
     const name = normalizeRequiredText(req.body?.name, 'Name');
     const newName = action === 'rename' ? normalizeRequiredText(req.body?.newName, 'New name') : '';
     assert(name.length <= 120 && newName.length <= 120, 'Name is too long.');
     const direction = kind === 'category' ? normalizeBudgetDirection(req.body?.direction) : 'expense';
-    assert(!(kind === 'group' && ['income', 'other'].includes(name.toLowerCase()) && action === 'delete'), 'This group cannot be deleted.');
+    assert(!(kind === 'group' && ['income', 'expenses'].includes(name.toLowerCase()) && action === 'delete'), 'This group cannot be deleted.');
     const categories = kind === 'group' && Array.isArray(req.body?.categories) ? req.body.categories.map((item) => normalizeRequiredText(item, 'Category')).slice(0, 1000) : [];
     const householdId = req.activeHouseholdAccess.household.id;
-    editBudgetStructure(db, householdId, { kind, action, name, newName, direction, categories });
+    const newDirection = action === 'retype' ? normalizeBudgetDirection(req.body?.newDirection) : undefined;
+    editBudgetStructure(db, householdId, { kind, action, name, newName, direction, newDirection, categories });
     res.json({ budgets: listBudgets(db, householdId), preferences: getBudgetPreferences(db, householdId) });
   } catch (error) { sendError(res, error); }
 });
