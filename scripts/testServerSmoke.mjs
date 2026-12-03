@@ -48,6 +48,14 @@ try {
   const headers = { Cookie: cookie.split(';')[0], 'Content-Type': 'application/json' };
   const createHousehold = await fetch(`${base}/api/households`, { method: 'POST', headers, body: JSON.stringify({ name: 'Disposable test household' }) });
   assert.equal(createHousehold.status, 201);
+  const createdHousehold = await createHousehold.json();
+  const dailySync = (householdId) => fetch(`${base}/api/bank/plaid/sync-daily`, { method:'POST', headers, body:JSON.stringify({ householdId }) });
+  const wrongHousehold = await dailySync(createdHousehold.household.id + 1000);
+  assert.equal(wrongHousehold.status, 400);
+  const noConnections = await dailySync(createdHousehold.household.id);
+  assert.equal(noConnections.status, 200, await noConnections.clone().text());
+  assert.equal((await noConnections.json()).attempted, 0);
+
   const putBudgets = async (budgets) => {
     const result = await fetch(`${base}/api/budgets/bulk`, { method: 'POST', headers, body: JSON.stringify({ budgets }) });
     assert.equal(result.status, 200, await result.clone().text());

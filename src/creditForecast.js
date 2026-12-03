@@ -44,10 +44,15 @@ export function buildCreditPaymentForecasts({ accounts, entries, endDate, today 
       const knownDue = Math.max(0, round(-Number(card.openingBalance || 0) + charges - paidBeforeClose - priorForecasts));
       const paymentsInWindow = cardPayments.filter((entry) => entry.date > previousDue && entry.date <= due).reduce((sum, entry) => sum + Number(entry.amount || 0), 0);
       const paymentsAfterClose = cardPayments.filter((entry) => entry.date > balanceDate && entry.date <= due).reduce((sum, entry) => sum + Number(entry.amount || 0), 0);
-      const remainingKnownDue = Math.max(0, round(knownDue - paymentsAfterClose));
-      const amount = Math.max(0, round(Number(details.minimumEstimate || 0) - paymentsInWindow), remainingKnownDue);
+      // Credits after the statement closes can reduce the unpaid statement,
+      // while purchases after closing belong to a later statement. The
+      // reduced forecast is carried forward so the credit is not used twice.
+      const creditsAfterClose = entries.filter((entry) => entry.accountId === card.id && entry.direction === 'income' && entry.date > balanceDate && entry.date <= due).reduce((sum, entry) => sum + Number(entry.amount || 0), 0);
+      const remainingKnownDue = Math.max(0, round(knownDue - paymentsAfterClose - creditsAfterClose));
+      const placeholder = close < today ? 0 : round(Number(details.minimumEstimate || 0) - paymentsInWindow);
+      const amount = Math.max(0, placeholder, remainingKnownDue);
       if (!amount) continue;
-      const forecast = { id: `credit-payment-${card.id}-${close}`, date: due, title: `${card.name} estimated payment`, amount, direction: 'transfer', status: 'projected', accountId: source.id, toAccountId: card.id, category: '', notes: `Statement ${shiftDay(previousClose, 1)} to ${close}; estimate floor ${round(details.minimumEstimate)}.`, sourceType: 'credit-payment', isGenerated: true, creditPaymentApplied: remainingKnownDue, statementStart: shiftDay(previousClose, 1), statementEnd: close };
+      const forecast = { id: `credit-payment-${card.id}-${close}`, date: due, title: `${card.name} estimated payment`, amount, direction: 'transfer', status: 'projected', accountId: source.id, toAccountId: card.id, category: '', notes: `Statement ${shiftDay(previousClose, 1)} to ${close}; ${close < today ? 'Closed statement' : `Open statement; estimate floor ${round(details.minimumEstimate)}`}.`, sourceType: 'credit-payment', isGenerated: true, creditPaymentApplied: remainingKnownDue, statementStart: shiftDay(previousClose, 1), statementEnd: close };
       result.push(forecast); projectedPayments.push(forecast);
     }
   }

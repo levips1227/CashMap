@@ -49,7 +49,7 @@ test('bulk processing rejects duplicate matches and preserves exceptional items 
     { item:{ ...bankItem, id:5 }, decision:{ mode:'category', category:'Groceries' } },
   ], categories);
   assert.ok(plan.slice(0, 4).every((entry) => entry.error && !entry.payload));
-  assert.deepEqual(plan[4].payload, { action:'create', category:'Groceries' });
+  assert.deepEqual(plan[4].payload, { action:'create', category:'Groceries', title:'Shop' });
 });
 test('card opening date prevents a historical import with a clear validation error and no mutation', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'cashmap-card-review-'));

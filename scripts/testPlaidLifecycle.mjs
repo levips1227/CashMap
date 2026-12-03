@@ -1,0 +1,76 @@
+﻿import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { applyPlaidUpdates, resolvePlaidItem, deletePlaidLinkedTransaction } from '../server/plaidStore.js';
+
+function withDb(fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cashmap-plaid-lifecycle-'));
+  const db = { path:path.join(dir, 'db.json'), state:{ counters:{ plaidImportItems:1, transactions:2 }, plaidConnections:[{ id:1, householdId:1, cursor:'', mappings:{ bank:1, card:2 }, accounts:[] }], plaidImportItems:[], accounts:[{ id:1, householdId:1, trackingType:'cash', openingBalanceDate:'2026-01-01' }, { id:2, householdId:1, trackingType:'credit', openingBalanceDate:'2026-01-01' }], transactions:[{ id:1, householdId:1, accountId:1, amount:50, direction:'expense', date:'2026-02-01', status:'actual', title:'Existing' }] } };
+  writeFileSync(db.path, JSON.stringify(db.state));
+  try { fn(db); } finally { rmSync(dir, { recursive:true, force:true }); }
+}
+const raw = (id, extra={}) => ({ transaction_id:id, account_id:'bank', date:'2026-02-01', amount:50, name:'Bank name', ...extra });
+const sync = (db, data, old='', next='next') => applyPlaidUpdates(db, 1, 1, old, { added:data, modified:[], removed:[], cursor:next });
+
+test('unmatch retains the existing ledger transaction and returns the bank item to review', () => withDb(db => {
+  sync(db, [raw('match')]);
+  resolvePlaidItem(db, 1, 1, 1, 'match', { transactionId:1 });
+  resolvePlaidItem(db, 1, 1, 1, 'unmatch');
+  assert.equal(db.state.transactions.length, 1);
+  assert.equal(db.state.plaidImportItems[0].workflow, 'review');
+  assert.equal(db.state.plaidImportItems[0].matchedTransactionId, null);
+}));
+
+test('posting uses the edited name; unpost removes only its created entry', () => withDb(db => {
+  sync(db, [raw('post')]);
+  resolvePlaidItem(db, 1, 1, 1, 'create', { category:'Food', title:'Edited name' });
+  assert.equal(db.state.transactions.find((item) => item.id === 2).title, 'Edited name');
+  assert.equal(db.state.plaidImportItems[0].title, 'Bank name');
+  resolvePlaidItem(db, 1, 1, 1, 'unpost');
+  assert.deepEqual(db.state.transactions.map((item) => item.id), [1]);
+  assert.equal(db.state.plaidImportItems[0].workflow, 'review');
+}));
+
+test('deleting a linked transfer ignores every active bank side and restores each to review', () => withDb(db => {
+  sync(db, [raw('bank-transfer'), raw('card-transfer', { account_id:'card', amount:-50 })]);
+  db.state.transactions[0] = { ...db.state.transactions[0], direction:'transfer', toAccountId:2 };
+  resolvePlaidItem(db, 1, 1, 1, 'match', { transactionId:1 });
+  resolvePlaidItem(db, 1, 1, 2, 'match', { transactionId:1 });
+  deletePlaidLinkedTransaction(db, 1, 1);
+  assert.equal(db.state.transactions.length, 0);
+  assert.deepEqual(db.state.plaidImportItems.map((item) => [item.workflow, item.matchedTransactionId]), [['ignored', null], ['ignored', null]]);
+  resolvePlaidItem(db, 1, 1, 1, 'restore');
+  assert.equal(db.state.plaidImportItems[0].workflow, 'review');
+}));
+
+test('a pending ignored item stays ignored when posted by the bank', () => withDb(db => {
+  sync(db, [raw('pending', { pending:true })]);
+  resolvePlaidItem(db, 1, 1, 1, 'ignore');
+  sync(db, [raw('posted', { pending_transaction_id:'pending' })], 'next', 'later');
+  assert.deepEqual(db.state.plaidImportItems.map((item) => item.workflow), ['superseded', 'ignored']);
+  resolvePlaidItem(db, 1, 1, 2, 'restore');
+  assert.equal(db.state.plaidImportItems[1].workflow, 'review');
+}));
+
+test('unposting a linked transfer returns both bank sides to review', () => withDb(db => {
+  sync(db, [raw('bank-transfer'), raw('card-transfer', { account_id:'card', amount:-50 })]);
+  resolvePlaidItem(db, 1, 1, 1, 'transfer', { otherAccountId:2, title:'Payment' });
+  resolvePlaidItem(db, 1, 1, 2, 'match', { transactionId:2 });
+  resolvePlaidItem(db, 1, 1, 1, 'unpost');
+  assert.deepEqual(db.state.transactions.map((item) => item.id), [1]);
+  assert.deepEqual(db.state.plaidImportItems.map((item) => [item.workflow, item.matchedTransactionId]), [['review', null], ['review', null]]);
+}));
+
+test('an ignored changed pending match remains ignored when the posted item arrives', () => withDb(db => {
+  sync(db, [raw('pending-linked', { pending:true })]);
+  resolvePlaidItem(db, 1, 1, 1, 'match', { transactionId:1 });
+  db.state.plaidImportItems[0].workflow = 'changed';
+  resolvePlaidItem(db, 1, 1, 1, 'ignore');
+  sync(db, [raw('posted-linked', { pending_transaction_id:'pending-linked' })], 'next', 'later');
+  assert.equal(db.state.plaidImportItems[1].workflow, 'ignored');
+  assert.equal(db.state.plaidImportItems[1].matchedTransactionId, 1);
+  resolvePlaidItem(db, 1, 1, 2, 'restore');
+  assert.equal(db.state.plaidImportItems[1].workflow, 'changed');
+}));

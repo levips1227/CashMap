@@ -8,9 +8,9 @@ const base = { accounts: [cash, card], recurringRules: [], recurringOverrides: [
 const charge = (amount, status = 'cleared') => ({ id: 11, date: '2026-12-05', title: 'Groceries', amount, status, direction: 'expense', accountId: 2, category: 'Food' });
 const project = (transactions) => buildProjection({ ...base, transactions });
 const low = project([charge(100)]);
-assert.equal(low.allEntries.find((entry) => entry.sourceType === 'credit-payment').amount, 200);
+assert.equal(low.allEntries.find((entry) => entry.sourceType === 'credit-payment').amount, 100);
 assert.equal(low.allEntries.find((entry) => entry.sourceType === 'credit-payment').creditPaymentApplied, 100);
-assert.equal(low.rangeEndSnapshot.total, 800);
+assert.equal(low.rangeEndSnapshot.total, 900);
 assert.equal(low.rangeEndSnapshot.balances[2], 0);
 assert.equal(buildBudgetInsights({ budgets: [], entries: low.allEntries, monthKey: '2026-12' }).summaries.find((row) => row.category === 'Food').actual, 100);
 const high = project([charge(275, 'projected')]);
@@ -29,7 +29,7 @@ assert.equal(payments.find((entry) => entry.date === '2027-01-10').amount, 275);
 assert.equal(payments.find((entry) => entry.date === '2027-03-10').amount, 200);
 assert.equal(payments.find((entry) => entry.date === '2027-03-10').creditPaymentApplied, 50);
 const filtered = buildProjection({ ...base, accountFilter: 2, transactions: [charge(100), { id: 14, date: '2026-12-06', title: 'Other cash expense', amount: 25, status: 'actual', direction: 'expense', accountId: 1 }] });
-assert.equal(filtered.visibleEntries.find((entry) => entry.date === '2027-01-10').totalBalanceAfter, 775);
+assert.equal(filtered.visibleEntries.find((entry) => entry.date === '2027-01-10').totalBalanceAfter, 875);
 const purchaseEntry = low.allEntries.find((entry) => entry.id === 11);
 const paymentEntry = low.allEntries.find((entry) => entry.sourceType === 'credit-payment');
 assert.equal(matchesLedgerScope(purchaseEntry, 'cash'), false);
@@ -43,4 +43,22 @@ assert.equal(withOpeningDebt.allEntries.find((entry) => entry.sourceType === 'cr
 const lastDayCard = { ...card, creditDetails: { ...card.creditDetails, statementDay: 31, dueDay: 15 } };
 const shortMonth = buildProjection({ ...base, accounts: [cash, lastDayCard], startDate: '2027-02-01', endDate: '2027-03-31', todayKey: '2027-02-20', transactions: [{ ...charge(250), date: '2027-02-28' }] });
 assert.equal(shortMonth.allEntries.find((entry) => entry.date === '2027-03-15' && entry.sourceType === 'credit-payment').amount, 250);
+const cycleCard = { ...card, openingBalanceDate: '2026-10-01', creditDetails: { ...card.creditDetails, statementDay: 20, dueDay: 15, minimumEstimate: 1200 } };
+const cycleCash = { ...cash, openingBalanceDate: '2026-10-01' };
+const cycleTransactions = [
+  { ...charge(979.41), date: '2026-11-10' },
+  { ...charge(35.73), id: 21, title: 'Refund', date: '2026-11-23', direction: 'income' },
+  { ...charge(80), id: 22, title: 'New purchase', date: '2026-11-25' },
+];
+const cycle = buildProjection({ ...base, accounts: [cycleCash, cycleCard], transactions: cycleTransactions, startDate: '2026-11-01', endDate: '2027-01-31', todayKey: '2026-11-26' });
+const cyclePayments = cycle.allEntries.filter((entry) => entry.sourceType === 'credit-payment');
+assert.equal(cyclePayments.find((entry) => entry.date === '2026-12-15').amount, 943.68);
+assert.equal(cyclePayments.find((entry) => entry.date === '2027-01-15').creditPaymentApplied, 80, 'New purchases belong to the next cycle and the refund is not counted twice');
+assert.equal(cyclePayments.find((entry) => entry.date === '2026-12-15').toAccountBalanceAfter, -80, 'The payment leaves post-close purchases on the card');
+const creditAfterDue = buildProjection({ ...base, accounts: [cycleCash, cycleCard], transactions: [cycleTransactions[0], { ...cycleTransactions[1], date: '2026-12-16' }], startDate: '2026-11-01', endDate: '2027-02-28', todayKey: '2026-11-26' });
+assert.equal(creditAfterDue.allEntries.find((entry) => entry.sourceType === 'credit-payment' && entry.date === '2026-12-15').amount, 979.41, 'Credits after the due date do not reduce the earlier transfer');
+const paidWithCredit = buildProjection({ ...base, accounts: [cycleCash, cycleCard], transactions: [...cycleTransactions, { id: 23, date: '2026-12-01', title: 'Payment', amount: 100, status: 'cleared', direction: 'transfer', accountId: 1, toAccountId: 2 }], startDate: '2026-11-01', endDate: '2027-01-31', todayKey: '2026-12-02' });
+assert.equal(paidWithCredit.allEntries.find((entry) => entry.sourceType === 'credit-payment' && entry.date === '2026-12-15').amount, 843.68);
+const futureStatement = buildProjection({ ...base, transactions: [charge(100)], todayKey: '2026-12-10' });
+assert.equal(futureStatement.allEntries.find((entry) => entry.sourceType === 'credit-payment').amount, 200, 'Open statements retain the placeholder estimate');
 console.log('Credit-card forecast and cash-flow checks passed.');

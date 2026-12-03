@@ -1258,9 +1258,27 @@ export default function App() {
     let cancelled = false;
     setReviewAccountFilter('all');
     setPlaidState(null);
-    if (activeHousehold?.id) budgetApi.getPlaid().then((result) => { if (!cancelled) setPlaidState(result); }).catch(() => { if (!cancelled) setPlaidState(null); });
+    if (activeHousehold?.id) {
+      const householdId = activeHousehold.id;
+      budgetApi.getPlaid().then(async (result) => {
+        if (cancelled) return;
+        setPlaidState(result);
+        if (!activeHousehold.canEdit || !result.configured || !result.enabled || !result.connections.some((connection) => !connection.disconnected && Object.values(connection.mappings || {}).some(Boolean))) return;
+        try {
+          const sync = await budgetApi.syncPlaidDaily(householdId);
+          if (cancelled || !sync.attempted) return;
+          const [latest, workspace] = await Promise.all([budgetApi.getPlaid(), budgetApi.bootstrap()]);
+          if (cancelled) return;
+          setPlaidState(latest);
+          setData((current) => current.activeHousehold?.id === householdId && workspace.activeHousehold?.id === householdId ? { ...current, transactions: workspace.transactions, recurringOverrides: workspace.recurringOverrides } : current);
+          if (sync.failed) setBanner({ type:'error', message:'Automatic bank sync failed for one or more connections. Open Accounts ? Bank connections to retry.' });
+        } catch {
+          if (!cancelled) setBanner({ type:'error', message:'Could not complete automatic bank sync. Open Accounts ? Bank connections to retry.' });
+        }
+      }).catch(() => { if (!cancelled) setPlaidState(null); });
+    }
     return () => { cancelled = true; };
-  }, [activeHousehold?.id]);
+  }, [activeHousehold?.id, activeHousehold?.canEdit]);
   const plaidReviewCount = (plaidState?.items || []).filter((item) => ['review', 'changed', 'removed-linked'].includes(item.workflow)).length;
   const simplefinReviewCount = (data.bankSyncItems || []).filter((item) => item.status === 'review').length;
 
@@ -3191,17 +3209,34 @@ export default function App() {
   }
 
   async function removeTransaction(id) {
-    if (!window.confirm('Delete this transaction?')) return;
+    const linked = (plaidState?.items || []).some((item) => item.matchedTransactionId === id && item.workflow !== 'superseded');
+    if (!window.confirm(linked ? 'Delete this ledger transaction and move its linked bank items to Ignored?' : 'Delete this transaction?')) return;
     setBusy(true);
     try {
       await budgetApi.deleteTransaction(id);
-      setSuccess('Transaction deleted.');
       await loadWorkspace();
+      try { setPlaidState(await budgetApi.getPlaid()); } catch { /* Ledger deletion succeeded; bank review will refresh when reloaded. */ }
+      setSuccess(linked ? 'Transaction deleted; linked bank items moved to Ignored.' : 'Transaction deleted.');
     } catch (error) {
       setFailure(error);
     } finally {
       setBusy(false);
     }
+  }
+
+  async function undoPlaidLink(item) {
+    const action = ['create', 'transfer'].includes(item.resolution) ? 'unpost' : 'unmatch';
+    const message = action === 'unmatch' ? 'Unmatch this bank item? The ledger transaction will remain and the bank item will return to review.' : 'Unpost this bank transaction? Its ledger entry will be removed and linked bank items will return to review.';
+    if (!window.confirm(message)) return;
+    setBusy(true);
+    setTransactionError('');
+    try {
+      await budgetApi.resolvePlaidItem(item.connectionId, item.id, { action });
+      setPlaidState(await budgetApi.getPlaid());
+      await loadWorkspace();
+      setSuccess(action === 'unmatch' ? 'Bank item unmatched and returned to review.' : 'Bank transaction unposted and returned to review.');
+    } catch (error) { setTransactionError(error.message || 'Could not update bank link.'); }
+    finally { setBusy(false); }
   }
 
   async function removeRule(id) {
@@ -3367,6 +3402,8 @@ export default function App() {
     if (controls.every((control) => control.reportValidity())) saveTransaction(event);
   }
 
+  const linkedPlaidItems = editingTransactionId ? (plaidState?.items || []).filter((item) => item.matchedTransactionId === editingTransactionId && ['matched', 'changed', 'removed-linked'].includes(item.workflow)) : [];
+  const linkedPlaidDetails = linkedPlaidItems.length > 0 && <div className="ledger-plaid-links"><strong>Linked bank transactions</strong>{linkedPlaidItems.map((item) => <div key={item.id}><span>{item.date} ? {item.title} ? {formatCurrency(item.amount)} ({['create', 'transfer'].includes(item.resolution) ? 'posted' : 'matched'})</span><button type="button" className="link-button" disabled={busy} onClick={() => undoPlaidLink(item)}>{['create', 'transfer'].includes(item.resolution) ? 'Unpost' : 'Unmatch'}</button></div>)}</div>;
   const ledgerEditor = inlineTransactionKey === null ? null : {
     date: <input aria-label="Date" type="date" required value={transactionDraft.date} onChange={(event) => editField('date', event.target.value)} />,
     title: <input className="ledger-edit-title" aria-label="Title" required value={transactionDraft.title} onChange={(event) => editField('title', event.target.value)} />,
@@ -3380,7 +3417,7 @@ export default function App() {
       setTransactionDraft((draft) => ({ ...draft, accountId, toAccountId: draft.toAccountId === accountId ? '' : draft.toAccountId }));
     }}><option value="">Select account</option>{ledgerAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>,
     destination: transactionDraft.direction === 'transfer' && <select aria-label="Destination account" required value={transactionDraft.toAccountId} onChange={(event) => editField('toAccountId', event.target.value ? Number(event.target.value) : '')}><option value="">Select destination</option>{ledgerAccounts.filter((account) => account.id !== transactionDraft.accountId).map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>,
-    actions: <><button type="button" className="primary-button" disabled={busy} onClick={saveLedgerRow}>Save</button><button type="button" className="link-button" disabled={busy} onClick={closeTransactionEditor}>Cancel</button></>,
+    actions: <>{linkedPlaidDetails}<button type="button" className="primary-button" disabled={busy} onClick={saveLedgerRow}>Save</button><button type="button" className="link-button" disabled={busy} onClick={closeTransactionEditor}>Cancel</button></>,
     error: transactionError && <p className="ledger-edit-error" role="alert">{transactionError}</p>,
   };
 
@@ -3687,7 +3724,7 @@ export default function App() {
       ) : null}
 
       {hasActiveHousehold && activeView === 'transactions' && <SectionNavigation label="Transactions sections" value={transactionsSection} onChange={setTransactionsSection} options={[["ledger", "Ledger"], ["review", `Review Transactions (${plaidReviewCount + simplefinReviewCount})`], ["recurring", "Recurring Payments"]]} />}
-      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} />}
+      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} />}
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && simplefinReviewCount > 0 && <section className="panel">{(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review' && (reviewAccountFilter === 'all' || Number(item.accountId) === Number(reviewAccountFilter))).map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}</section>}
       {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Account Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
 
@@ -4471,7 +4508,7 @@ export default function App() {
                 <Field label="Statement closing day" hint="Day of the month; short months use their last day."><input type="number" min="1" max="31" required value={accountDraft.statementDay} onChange={(event) => setAccountDraft((current) => ({ ...current, statementDay: event.target.value }))} /></Field>
                 <Field label="Payment due day" hint="Uses the following month if it is on or before the closing day."><input type="number" min="1" max="31" required value={accountDraft.dueDay} onChange={(event) => setAccountDraft((current) => ({ ...current, dueDay: event.target.value }))} /></Field>
                 <Field label="Pay from cash account" hint="Choose a cash account to enable projected payments."><select value={accountDraft.paymentAccountId} onChange={(event) => setAccountDraft((current) => ({ ...current, paymentAccountId: event.target.value }))}><option value="">No payment forecast</option>{activeCashAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></Field>
-                <Field label="Monthly placeholder estimate" hint="The cash forecast uses at least this amount unless a recorded payment reduces it; it rises when the calculated amount owed is higher."><input type="number" min="0" step="0.01" value={accountDraft.minimumEstimate} onChange={(event) => setAccountDraft((current) => ({ ...current, minimumEstimate: event.target.value }))} /></Field>
+                <Field label="Monthly placeholder estimate" hint="For an open or future statement, the cash forecast uses at least this amount, adjusted for payments. Closed statements use the calculated amount due."><input type="number" min="0" step="0.01" value={accountDraft.minimumEstimate} onChange={(event) => setAccountDraft((current) => ({ ...current, minimumEstimate: event.target.value }))} /></Field>
                 <Field label="Weekend due-date adjustment" hint="Weekends only; confirm dates with the card issuer. Holidays are not adjusted."><select value={accountDraft.weekendAdjustment} onChange={(event) => setAccountDraft((current) => ({ ...current, weekendAdjustment: event.target.value }))}><option value="none">Use entered day</option><option value="previous">Previous weekday</option><option value="next">Next weekday</option></select></Field>
                 <div className="inline-note">Record card payments as transfers from the selected cash account to this card. Review any existing recurring card payment before enabling a forecast to avoid counting it twice.</div>
               </>}

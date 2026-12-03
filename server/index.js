@@ -98,7 +98,8 @@ import {
 } from './db.js';
 import { accountColorPalette, defaultAdminSettings } from './defaultState.js';
 import { plaidConfig, ensurePlaidConfigured, plaidRequest, encryptPlaidToken, decryptPlaidToken, readPlaidUpdates } from './plaidClient.js';
-import { listPlaidConnections, getPlaidConnection, listPlaidItems, createPlaidConnection, assertPlaidInstitutionAvailable, updatePlaidConnection, updatePlaidMappings, applyPlaidUpdates, resolvePlaidItem } from './plaidStore.js';
+import { syncDailyConnections } from './plaidDailySync.js';
+import { listPlaidConnections, getPlaidConnection, listPlaidItems, createPlaidConnection, assertPlaidInstitutionAvailable, updatePlaidConnection, updatePlaidMappings, applyPlaidUpdates, resolvePlaidItem, deletePlaidLinkedTransaction } from './plaidStore.js';
 import {
   defaultAdminSettings as legacyLoanAdminDefaults,
   defaultState as legacyLoanDefaultState,
@@ -1856,7 +1857,9 @@ app.delete('/api/transactions/:id', requireAuth, requireHouseholdWriteAccess, (r
     if (!existing) {
       return res.status(404).json({ error: 'Transaction not found.' });
     }
-    deleteTransaction(db, id);
+    const householdId = req.activeHouseholdAccess.household.id;
+    if (db.state.plaidImportItems.some((item) => item.householdId === householdId && item.matchedTransactionId === id)) deletePlaidLinkedTransaction(db, householdId, id);
+    else deleteTransaction(db, id);
     res.status(204).end();
   } catch (error) {
     sendError(res, error);
@@ -2034,15 +2037,13 @@ app.put('/api/bank/plaid/:id/mappings', requireAuth, requireHouseholdWriteAccess
     res.json(updatePlaidMappings(db, householdId, connection.id, mappings));
   } catch (error) { sendError(res, error); }
 });
-app.post('/api/bank/plaid/:id/sync', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
-  let lockKey;
-  let acquired = false;
+async function syncPlaidConnection(config, householdId, connectionId) {
+  const connection = getPlaidConnection(db, householdId, connectionId);
+  assert(connection.environment === config.environment && !connection.disconnected, 'This connection belongs to another environment or is disconnected.');
+  const lockKey = `${householdId}:${connection.id}`;
+  assert(!plaidSyncsInProgress.has(lockKey), 'A sync is already running.');
+  plaidSyncsInProgress.add(lockKey);
   try {
-    const config = plaidForRequest(); const householdId = req.activeHouseholdAccess.household.id;
-    const connection = getPlaidConnection(db, householdId, req.params.id);
-    assert(connection.environment === config.environment && !connection.disconnected, 'This connection belongs to another environment or is disconnected.');
-    lockKey = `${householdId}:${connection.id}`;
-    assert(!plaidSyncsInProgress.has(lockKey), 'A sync is already running.'); plaidSyncsInProgress.add(lockKey); acquired = true;
     const mapped = Object.entries(connection.mappings || {}).filter(([, localId]) => Number(localId));
     assert(mapped.length > 0, 'Map at least one account before syncing.');
     const accessToken = decryptPlaidToken(connection.accessTokenEncrypted, config);
@@ -2060,9 +2061,36 @@ app.post('/api/bank/plaid/:id/sync', requireAuth, requireHouseholdWriteAccess, a
         throw failure;
       }
     }
-    res.json(totals);
+    updatePlaidConnection(db, householdId, connection.id, { lastAutoSyncError: null });
+    return totals;
+  } finally { plaidSyncsInProgress.delete(lockKey); }
+}
+
+app.post('/api/bank/plaid/sync-daily', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  try {
+    const householdId = req.activeHouseholdAccess.household.id;
+    assert(Number(req.body?.householdId) === householdId, 'The active household changed. Reload before syncing.');
+    const config = plaidConfig();
+    if (!plaidSafety(config).configured || !plaidSafety(config).enabled) return res.json({ attempted:0, succeeded:0, failed:0, skipped:0 });
+    const connections = listPlaidConnections(db, householdId, config.environment);
+    const result = await syncDailyConnections({
+      connections,
+      getCurrent: (connection) => getPlaidConnection(db, householdId, connection.id),
+      isRunning: (connection) => plaidSyncsInProgress.has(`${householdId}:${connection.id}`),
+      markAttempt: (connection, day) => updatePlaidConnection(db, householdId, connection.id, { lastAutoSyncDay:day, lastAutoSyncError:null }),
+      sync: (connection) => syncPlaidConnection(config, householdId, connection.id),
+      markSuccess: (connection) => updatePlaidConnection(db, householdId, connection.id, { lastAutoSyncError:null }),
+      markFailure: (connection) => updatePlaidConnection(db, householdId, connection.id, { lastAutoSyncError:'Automatic transaction sync failed. Use Get transactions to retry.' }),
+    });
+    res.json(result);
   } catch (error) { sendError(res, error); }
-  finally { if (acquired) plaidSyncsInProgress.delete(lockKey); }
+});
+
+app.post('/api/bank/plaid/:id/sync', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  try {
+    const config = plaidForRequest();
+    res.json(await syncPlaidConnection(config, req.activeHouseholdAccess.household.id, req.params.id));
+  } catch (error) { sendError(res, error); }
 });
 app.post('/api/bank/plaid/:id/review/:itemId', requireAuth, requireHouseholdWriteAccess, (req, res) => {
   try {

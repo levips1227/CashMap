@@ -80,25 +80,31 @@ export function applyPlaidUpdates(db, householdId, connectionId, expectedCursor,
       if (accountScope && raw.account_id !== accountScope.externalId) throw new Error('Plaid returned activity for a different account; no updates were saved.');
       const existing = state.plaidImportItems.find((item) => item.connectionId === connection.id && item.externalId === raw.transaction_id);
       const prior = raw.pending_transaction_id ? state.plaidImportItems.find((item) => item.connectionId === connection.id && item.externalId === raw.pending_transaction_id) : null;
+      const priorWasIgnored = prior?.workflow === 'ignored';
       if (prior) { prior.workflow = 'superseded'; prior.supersededBy = raw.transaction_id; prior.updatedAt = now(); }
       const record = existing || { id: state.counters.plaidImportItems++, householdId, connectionId: connection.id, externalId: raw.transaction_id, createdAt: now(), workflow: 'review' };
       const old = existing ? copy(existing) : null;
       Object.assign(record, { externalAccountId: raw.account_id, date: raw.date, title: String(raw.merchant_name || raw.name || 'Bank transaction').slice(0, 250), amount: Math.round(Math.abs(Number(raw.amount)) * 100) / 100, direction: Number(raw.amount) >= 0 ? 'expense' : 'income', pending: Boolean(raw.pending), pendingTransactionId: raw.pending_transaction_id || '', plaidCategory: raw.personal_finance_category?.primary || '', plaidCategoryDetailed: raw.personal_finance_category?.detailed || '', updatedAt: now() });
+      if (!existing && priorWasIgnored && !prior.matchedTransactionId) { record.workflow = 'ignored'; record.ignoredWorkflow = 'review'; }
       if (!existing && prior?.matchedTransactionId) {
         const transaction = state.transactions.find((tx) => tx.householdId === householdId && tx.id === prior.matchedTransactionId);
         const accountId = Number(connection.mappings?.[record.externalAccountId] || 0);
         const sign = record.direction === 'expense' ? 1 : -1;
         record.matchedTransactionId = prior.matchedTransactionId;
         record.resolution = prior.resolution;
-        if (!record.pending && transaction && accountId && signedForAccount(transaction, accountId) === sign && Math.abs(Number(transaction.amount) - record.amount) < 0.005) {
+        if (!priorWasIgnored && !record.pending && transaction && accountId && signedForAccount(transaction, accountId) === sign && Math.abs(Number(transaction.amount) - record.amount) < 0.005) {
           if (transaction.status !== 'cleared') { transaction.status = 'cleared'; transaction.clearedOn = record.date; transaction.updatedAt = now(); }
           record.workflow = 'matched';
         } else {
           // Preserve the existing ledger entry when the posted amount or account differs.
           record.workflow = 'changed';
         }
+        if (priorWasIgnored) { record.workflow = 'ignored'; record.ignoredWorkflow = 'changed'; }
       }
-      if (old && old.matchedTransactionId && (old.amount !== record.amount || old.date !== record.date || old.direction !== record.direction || old.externalAccountId !== record.externalAccountId)) record.workflow = 'changed';
+      if (old && old.matchedTransactionId && (old.amount !== record.amount || old.date !== record.date || old.direction !== record.direction || old.externalAccountId !== record.externalAccountId)) {
+        if (old.workflow === 'ignored') record.ignoredWorkflow = 'changed';
+        else record.workflow = 'changed';
+      }
       if (!existing) state.plaidImportItems.push(record);
     }
     for (const removed of updates.removed) {
@@ -115,10 +121,41 @@ export function applyPlaidUpdates(db, householdId, connectionId, expectedCursor,
 export function updatePlaidConnection(db, householdId, id, patch) {
   return mutate(db, (state) => { const connection = requireConnection(state, householdId, id); Object.assign(connection, copy(patch), { updatedAt: now() }); return { id: connection.id }; });
 }
+export function deletePlaidLinkedTransaction(db, householdId, transactionId) {
+  return mutate(db, (state) => {
+    const transaction = state.transactions.find((entry) => entry.householdId === householdId && entry.id === Number(transactionId));
+    if (!transaction) throw new PlaidReviewError('Transaction was not found.');
+    for (const item of state.plaidImportItems.filter((entry) => entry.householdId === householdId && entry.matchedTransactionId === transaction.id)) {
+      item.matchedTransactionId = null;
+      delete item.resolution;
+      if (item.workflow !== 'superseded' && item.workflow !== 'removed') { item.workflow = 'ignored'; item.ignoredWorkflow = 'review'; }
+      item.updatedAt = now();
+    }
+    state.transactions = state.transactions.filter((entry) => entry.id !== transaction.id || entry.householdId !== householdId);
+    return { transactionId: transaction.id };
+  });
+}
+
 export function resolvePlaidItem(db, householdId, connectionId, itemId, action, input = {}) {
   return mutate(db, (state) => {
     const connection = requireConnection(state, householdId, connectionId);
     const item = state.plaidImportItems.find((record) => record.householdId === householdId && record.connectionId === connection.id && record.id === Number(itemId));
+    if (item && ['matched', 'changed', 'removed-linked'].includes(item.workflow) && ['unmatch', 'unpost'].includes(action)) {
+      if (!item.matchedTransactionId) throw new PlaidReviewError('This bank item is not linked to a transaction.');
+      if (action === 'unpost' && !['create', 'transfer'].includes(item.resolution)) throw new PlaidReviewError('Only a transaction posted from this bank item can be unposted.');
+      if (action === 'unmatch' && item.resolution && item.resolution !== 'match') throw new PlaidReviewError('Use unpost for a transaction created from the bank item.');
+      const transactionId = item.matchedTransactionId;
+      const related = state.plaidImportItems.filter((entry) => entry.householdId === householdId && entry.matchedTransactionId === transactionId && (action === 'unpost' || entry.id === item.id || (entry.workflow === 'superseded' && entry.connectionId === item.connectionId && entry.externalAccountId === item.externalAccountId)));
+      for (const linked of related) {
+        linked.matchedTransactionId = null;
+        delete linked.resolution;
+        if (linked.workflow === 'removed-linked') linked.workflow = 'removed';
+        else if (linked.workflow !== 'superseded' && linked.workflow !== 'removed') linked.workflow = 'review';
+        linked.updatedAt = now();
+      }
+      if (action === 'unpost') state.transactions = state.transactions.filter((entry) => entry.householdId !== householdId || entry.id !== transactionId);
+      return { itemId: item.id, transactionId };
+    }
     if (item && item.workflow === 'ignored' && action === 'restore') { item.workflow = item.ignoredWorkflow || (item.matchedTransactionId ? 'changed' : 'review'); delete item.ignoredWorkflow; item.updatedAt = now(); return { itemId: item.id }; }
     if (!item || !['review', 'changed', 'removed-linked'].includes(item.workflow)) throw new PlaidReviewError('This Plaid item is no longer awaiting review.');
     if (action === 'ignore') { item.ignoredWorkflow = item.workflow; item.workflow = 'ignored'; item.updatedAt = now(); return { itemId: item.id }; }
@@ -144,7 +181,7 @@ export function resolvePlaidItem(db, householdId, connectionId, itemId, action, 
         direction = 'transfer'; sourceId = item.direction === 'expense' ? accountId : other.id; destinationId = item.direction === 'expense' ? other.id : accountId;
       }
       const id = state.counters.transactions++;
-      transaction = { id, householdId, date: item.date, title: item.title, amount: item.amount, direction, status: item.pending ? 'projected' : 'cleared', accountId: sourceId, toAccountId: destinationId, category: direction === 'transfer' ? '' : String(input.category || '').trim().slice(0, 120), notes: 'Imported from Plaid', recurringRuleId: null, occurrenceKey: '', clearedOn: item.pending ? null : item.date, reconciliationId: null, createdAt: now(), updatedAt: now() };
+      transaction = { id, householdId, date: item.date, title: String(input.title ?? item.title).trim().slice(0, 250) || item.title, amount: item.amount, direction, status: item.pending ? 'projected' : 'cleared', accountId: sourceId, toAccountId: destinationId, category: direction === 'transfer' ? '' : String(input.category || '').trim().slice(0, 120), notes: 'Imported from Plaid', recurringRuleId: null, occurrenceKey: '', clearedOn: item.pending ? null : item.date, reconciliationId: null, createdAt: now(), updatedAt: now() };
       state.transactions.push(transaction);
     } else throw new PlaidReviewError('Choose match, create, transfer, or ignore.');
     if (!item.pending && transaction.status !== 'cleared') { transaction.status = 'cleared'; transaction.clearedOn = item.date; transaction.updatedAt = now(); }

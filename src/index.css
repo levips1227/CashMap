@@ -2203,3 +2203,9 @@ button:disabled { cursor: not-allowed; }
 .budget-add-category-options { position:absolute; top:100%; left:0; z-index:80; min-width:240px; max-height:220px; overflow:auto; padding:.25rem; border:1px solid var(--line); border-radius:4px; background:var(--panel-strong); box-shadow:0 8px 24px #0006; }
 .budget-add-category-options button, .budget-add-category-options span { display:block; width:100%; padding:.4rem; border:0; text-align:left; }
 .budget-inline-category:has(.budget-add-category-options) { position:relative; z-index:60; }
+
+.review-name-input { width:100%; min-width:10rem; padding:.35rem .45rem; }
+
+.ledger-plaid-links { display:grid; gap:.3rem; min-width:12rem; white-space:normal; }
+.ledger-plaid-links > div { display:flex; gap:.5rem; align-items:center; justify-content:space-between; }
+@media (max-width:820px) { .mobile-transaction-editing .card-row-actions { max-width:100%; } .ledger-plaid-links { min-width:0; width:100%; } }

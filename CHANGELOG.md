@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.10.6
+
+- Automatically check mapped Plaid connections once per Eastern-time day when an editable household is first opened, and clarify the manual account and transaction controls.
+- Keep deleted Plaid-linked bank items in Ignored, allow linked ledger entries to be unmatched or unposted, support edited names before posting, and add bulk ignore in transaction review.
+- Correct credit-card payment forecasts for closed statements by applying later credits and payments through the due date while leaving new purchases in the following cycle. Closed statements use the calculated amount rather than the open-statement placeholder.
+
 ## 1.10.5
 
 - Reworked budget rows with fixed Income and Expenses parents, optional subgroups, separate totals, clearer column labels and in-place transaction editing. Categories can move to a parent when a subgroup is deleted.
