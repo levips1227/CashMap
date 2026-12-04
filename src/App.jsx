@@ -714,10 +714,15 @@ function readThemePreference() {
   }
 }
 
-function SectionNavigation({ label, value, onChange, options }) {
-  return <nav className="section-navigation" aria-label={label}>
+function SectionNavigation({ label, value, onChange, options, className = '' }) {
+  return <nav className={`section-navigation ${className}`} aria-label={label}>
     {options.map(([key, title]) => <button key={key} type="button" className={`soft-button${value === key ? ' active' : ''}`} aria-current={value === key ? 'page' : undefined} onClick={() => onChange(key)}>{title}</button>)}
   </nav>;
+}
+
+function accountDescription(account) {
+  const type = account.accountType || (account.trackingType === 'credit' ? 'Credit card' : 'Cash account');
+  return [type, account.institution, account.isActive ? null : 'Archived'].filter(Boolean).join(' · ');
 }
 
 function fieldValue(element) {
@@ -1424,6 +1429,20 @@ export default function App() {
     accountFilter: selectedAccountFilter,
     warningThreshold: lookups.cashWarningThreshold,
   });
+  const currentAccountBalances = useMemo(() => {
+    if (activeView !== 'accounts' || accountsSection !== 'accounts') return {};
+    const today = getTodayKey();
+    return buildProjection({
+      accounts: data.accounts,
+      transactions: data.transactions,
+      recurringRules: data.recurringRules,
+      recurringOverrides: data.recurringOverrides,
+      startDate: today,
+      endDate: today,
+      todayKey: today,
+      statusFilter: 'actual-cleared',
+    }).rangeEndSnapshot.balances;
+  }, [activeView, accountsSection, data.accounts, data.transactions, data.recurringRules, data.recurringOverrides]);
   const sortedVisibleEntries = useMemo(
     () => sortLedgerEntries(projection.visibleEntries.filter((entry) => matchesLedgerScope(entry, ledgerScope)).map((entry) => {
       const showDestination = entry.toAccount && (selectedAccountFilter === entry.toAccountId || (selectedAccountFilter === 'all' && ledgerScope === 'credit' && entry.toAccount.trackingType === 'credit'));
@@ -3501,7 +3520,7 @@ export default function App() {
     { label: 'Next 90 Days', startDate: today, endDate: addDays(today, 90) },
   ];
   const showsProjectionControls = hasActiveHousehold && (activeView === 'overview' || activeView === 'transactions');
-  const usesProjectionWindow = activeView === 'overview' || (activeView === 'transactions' && transactionsSection === 'ledger') || (activeView === 'accounts' && accountsSection === 'accounts');
+  const usesProjectionWindow = activeView === 'overview' || (activeView === 'transactions' && transactionsSection === 'ledger');
 
   return (
     <div className="app-shell">
@@ -3632,7 +3651,7 @@ export default function App() {
             ))}
           </div>
         </div>
-        {!usesProjectionWindow && <p className="field-hint projection-hint">These dates apply to the overview, transaction ledger, and account projections.</p>}
+        {!usesProjectionWindow && <p className="field-hint projection-hint">These dates apply to the overview and transaction ledger.</p>}
         <div className="filters-grid">
           <Field label="Start date">
             <SafeDateInput value={filters.startDate} onChange={(startDate) => setFilters((current) => ({ ...current, startDate }))} />
@@ -3799,7 +3818,7 @@ export default function App() {
       {hasActiveHousehold && activeView === 'transactions' && <SectionNavigation label="Transactions sections" value={transactionsSection} onChange={setTransactionsSection} options={[["ledger", "Ledger"], ["review", `Review Transactions (${plaidReviewCount + simplefinReviewCount})`], ["recurring", "Recurring Transactions"]]} />}
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} />}
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && simplefinReviewCount > 0 && <section className="panel">{(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review' && (reviewAccountFilter === 'all' || Number(item.accountId) === Number(reviewAccountFilter))).map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}</section>}
-      {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Account Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
+      {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" className={accountsSection === 'accounts' ? 'accounts-page-nav' : undefined} value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Account Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
 
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'ledger' ? (
         <div className="content-grid transactions-page">
@@ -4658,7 +4677,7 @@ export default function App() {
 
       {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'accounts' ? (
         <div className="content-grid accounts-page">
-          <SectionCard title="Account details" kicker="Cash and credit" actions={<><button type="button" className="primary-button" onClick={() => { resetAccountEditor(); setAccountDialogOpen(true); }}>Add account</button><button type="button" className="soft-button" onClick={() => { setAccountsSection('connections'); setPlaidConnectRequest((value) => value + 1); }}>Add account from Plaid</button></>}>
+          <SectionCard title="Account details" actions={<><button type="button" className="primary-button" onClick={() => { resetAccountEditor(); setAccountDialogOpen(true); }}>Add account</button><button type="button" className="soft-button" onClick={() => { setAccountsSection('connections'); setPlaidConnectRequest((value) => value + 1); }}>Add account from Plaid</button></>}>
 
             {selectedAccount ? (
               <div className="account-detail-stack">
@@ -4667,7 +4686,7 @@ export default function App() {
                     <span className="account-dot" style={{ backgroundColor: selectedAccount.color }} />
                     <div>
                       <h3>{selectedAccount.name}</h3>
-                      <p>{selectedAccount.institution || selectedAccount.accountType}</p>
+                      <p>{accountDescription(selectedAccount)}</p>
                     </div>
                   </div>
                   <div className="card-row-actions">
@@ -4682,70 +4701,47 @@ export default function App() {
                 </div>
 
                 {(() => {
-                  const summary = [...projection.accountSummaries, ...projection.creditAccountSummaries].find((item) => item.id === selectedAccount.id);
                   const latestReconciliation = data.reconciliations
                     .filter((item) => item.accountId === selectedAccount.id)
                     .sort((left, right) => right.statementEndingDate.localeCompare(left.statementEndingDate))[0];
                   return (
                     <>
-                      <div className="metric-grid compact">
-                        <MetricCard
-                          label={selectedAccount.trackingType === 'credit' ? 'Projected card balance' : 'Range ending balance'}
-                          value={formatCurrency(summary?.endBalance ?? selectedAccount.openingBalance)}
-                          meta={summary && selectedAccount.trackingType !== 'credit' ? `Lowest ${formatCurrency(summary.minBalance)} on ${formatDateLabel(summary.minBalanceDate)}` : `Opening ${formatCurrency(selectedAccount.openingBalance)}`}
-                          tone="cool"
-                        />
-                        {selectedAccount.trackingType !== 'credit' && <><MetricCard label="Warning balance" value={formatCurrency(selectedAccount.warningBalance ?? lookups.cashWarningThreshold)} meta="Low-balance warning line" tone="sand" /><MetricCard label="Minimum floor" value={formatCurrency(selectedAccount.minimumBalance ?? 0)} meta="Higher severity if crossed" tone="rose" /></>}
-                        <MetricCard label="Last reconciliation" value={latestReconciliation ? formatDateLabel(latestReconciliation.statementEndingDate) : 'None'} meta={latestReconciliation ? formatCurrency(latestReconciliation.closingBalance) : 'No saved statement yet'} tone="teal" />
+                      <div className="account-detail-metrics">
+                        <MetricCard label="Current balance" value={formatCurrency(currentAccountBalances[selectedAccount.id] ?? 0)} meta="Actual and cleared" tone="cool" />
+                        {selectedAccount.trackingType !== 'credit' && <>
+                          <MetricCard label="Warning balance" value={formatCurrency(selectedAccount.warningBalance ?? lookups.cashWarningThreshold)} tone="sand" />
+                          <MetricCard label="Minimum floor" value={formatCurrency(selectedAccount.minimumBalance ?? 0)} tone="rose" />
+                        </>}
+                        <MetricCard label="Last reconciliation" value={latestReconciliation ? formatDateLabel(latestReconciliation.statementEndingDate) : 'None'} meta={latestReconciliation ? formatCurrency(latestReconciliation.closingBalance) : undefined} tone="teal" />
                       </div>
-                      <div className="inline-note">
+                      <p className="account-opening-note">
                         Opening {formatCurrency(selectedAccount.openingBalance)} on {formatDateLabel(selectedAccount.openingBalanceDate)}. {selectedAccount.trackingType === 'credit' ? 'Credit balances are separate from cash; projected payments affect cash on their due dates.' : selectedAccount.isActive ? 'This account is active in cash forecasting.' : 'This account is archived from active cash forecasting.'}
-                      </div>
+                      </p>
                     </>
                   );
                 })()}
 
-                <div className="panel-mini-head">
-                  <strong>Account roster</strong>
-                  <span>Select an account to inspect or edit it.</span>
-                </div>
-                <div className="account-card-grid account-roster-grid">
-                  {ledgerAccounts.map((account) => {
-                    const summary = [...projection.accountSummaries, ...projection.creditAccountSummaries].find((item) => item.id === account.id);
-                    return (
-                      <article
-                        key={account.id}
-                        className={`account-card${!account.isActive ? ' paused' : ''}${selectedAccountId === account.id ? ' selected' : ''}`}
-                        onClick={() => setSelectedAccountId(account.id)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
-                            event.preventDefault();
-                            setSelectedAccountId(account.id);
-                          }
-                        }}
-                      >
-                        <div className="account-card-head">
+                <div className="account-groups">
+                  {[['Cash accounts', 'cash'], ['Credit accounts', 'credit']].map(([label, type]) => {
+                    const accounts = ledgerAccounts.filter((account) => (account.trackingType || 'cash') === type);
+                    if (!accounts.length) return null;
+                    return <section className="account-group" key={type}>
+                      <h3>{label}</h3>
+                      <div className="account-list">
+                        {accounts.map((account) => <button
+                          type="button"
+                          key={account.id}
+                          className={`account-list-row${!account.isActive ? ' paused' : ''}${selectedAccount?.id === account.id ? ' selected' : ''}`}
+                          aria-pressed={selectedAccount?.id === account.id}
+                          onClick={() => setSelectedAccountId(account.id)}
+                        >
                           <span className="account-dot" style={{ backgroundColor: account.color }} />
-                          <div>
-                            <h3>{account.name}</h3>
-                            <p>{account.institution || account.accountType}</p>
-                          </div>
-                        </div>
-                        <div className="account-balance">
-                          {formatCurrency(summary?.endBalance ?? account.openingBalance)}
-                        </div>
-                        <div className="account-meta">
-                          <span>Opening {formatCurrency(account.openingBalance)} on {formatDateLabel(account.openingBalanceDate)}</span>
-                          <span>{account.isActive ? 'Active' : 'Archived'}</span>
-                        </div>
-                      </article>
-                    );
+                          <span className="account-list-name"><strong>{account.name}</strong><small>{accountDescription(account)}</small></span>
+                          <strong className="account-list-balance">{formatCurrency(currentAccountBalances[account.id] ?? 0)}</strong>
+                        </button>)}
+                      </div>
+                    </section>;
                   })}
-                  {!ledgerAccounts.length ? (
-                    <div className="empty-state">Create your first cash account to start building a cash forecast.</div>
-                  ) : null}
                 </div>
               </div>
             ) : (
@@ -4816,6 +4812,8 @@ export default function App() {
                 <div className={`budget-month-cards${budgetSummariesCollapsed ? ' budget-summaries-collapsed' : ''}`}><div className="budget-month-spacer" aria-hidden="true" />
                   {budgetMonthSpecs.map(({ month, insights }) => {
                     const savings = insights.totals.projectedIncome - insights.totals.projectedExpenses;
+                    const budgetedSavings = insights.totals.budgetedIncome - insights.totals.budgetedExpenses;
+                    const progress = (actual, budget) => budget > 0 ? Math.min(100, Math.max(0, actual / budget * 100)) : actual > 0 ? 100 : 0;
                     return <div className="budget-month-card" key={month}>
                       <strong>{formatMonthLabel(`${month}-01`)}</strong>
                       <details className="budget-month-menu"><summary aria-label={`Actions for ${month}`}>&#8942;</summary><div>
@@ -4824,8 +4822,14 @@ export default function App() {
                         <button type="button" onClick={() => applyBudgetMonthAction(month, 'zero')}>Set budgets to zero</button>
                         {[3, 6, 9, 12].map((count) => <button type="button" key={count} onClick={() => applyBudgetMonthAction(month, count)}>Set budgets to {count}-month actual average</button>)}
                       </div></details>
-                      <div className="budget-summary-totals"><div><span>&#9679; &nbsp;Income</span><b>{formatCurrency(insights.totals.actualIncome)} <i>of {formatCurrency(insights.totals.budgetedIncome)}</i></b></div><div><span>&#9679; &nbsp;Expenses</span><b>{formatCurrency(insights.totals.actualExpenses)} <i>of {formatCurrency(insights.totals.budgetedExpenses)}</i></b></div></div>
-                      <div className="budget-to-budget"><span>Projected savings:</span><b className={savings < 0 ? 'budget-negative' : ''}>{formatCurrency(savings)}</b></div>
+                      <div className="budget-summary-totals">{[
+                        ['Income', insights.totals.actualIncome, insights.totals.budgetedIncome],
+                        ['Expenses', insights.totals.actualExpenses, insights.totals.budgetedExpenses],
+                      ].map(([label, actual, budget]) => <div key={label}><span><span className="budget-progress-pie" aria-hidden="true" style={{ '--progress': `${progress(actual, budget)}%` }} /> {label}</span><b>{formatCurrency(actual)} <i>of {formatCurrency(budget)}</i></b></div>)}</div>
+                      <div className="budget-summary-balances">
+                        <div className="budget-to-budget"><span>Budget surplus</span><b className={budgetedSavings < 0 ? 'budget-negative' : ''}>{formatCurrency(budgetedSavings)}</b></div>
+                        <div className="budget-to-budget"><span>Projected savings</span><b className={savings < 0 ? 'budget-negative' : ''}>{formatCurrency(savings)}</b></div>
+                      </div>
                     </div>;
                   })}
                 </div>
