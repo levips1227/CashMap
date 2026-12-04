@@ -2,6 +2,7 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
+import { canUndoTransactionDelete, registerTransactionUndo, undoTransactionDelete } from './transactionUndo.js';
 import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
@@ -1872,6 +1873,13 @@ app.put('/api/transactions/:id', requireAuth, requireHouseholdWriteAccess, (req,
   }
 });
 
+app.get('/api/transactions/:id/delete-options', requireAuth, requireHouseholdWriteAccess, (req, res) => {
+  const householdId = req.activeHouseholdAccess.household.id;
+  const transaction = getTransactionById(db, req.params.id, householdId);
+  if (!transaction) return res.status(404).json({ error: 'Transaction not found.' });
+  return res.json({ canUndo: canUndoTransactionDelete(db, transaction) });
+});
+
 app.delete('/api/transactions/:id', requireAuth, requireHouseholdWriteAccess, (req, res) => {
   try {
     const id = normalizeInteger(req.params.id, 'Transaction id', { min: 1 });
@@ -1880,11 +1888,32 @@ app.delete('/api/transactions/:id', requireAuth, requireHouseholdWriteAccess, (r
       return res.status(404).json({ error: 'Transaction not found.' });
     }
     const householdId = req.activeHouseholdAccess.household.id;
+    if (req.query.undo === '1') {
+      if (!canUndoTransactionDelete(db, existing)) {
+        return res.status(409).json({ error: 'This transaction now has dependencies. Review the deletion again before continuing.' });
+      }
+      deleteTransaction(db, id);
+      return res.json({ undo: registerTransactionUndo(existing, req.user.id) });
+    }
     if (db.state.plaidImportItems.some((item) => item.householdId === householdId && item.matchedTransactionId === id)) deletePlaidLinkedTransaction(db, householdId, id);
     else deleteTransaction(db, id);
     res.status(204).end();
   } catch (error) {
     sendError(res, error);
+  }
+});
+
+app.post('/api/transactions/:id/undo-delete', requireAuth, requireHouseholdWriteAccess, (req, res) => {
+  try {
+    const transactionId = normalizeInteger(req.params.id, 'Transaction id', { min: 1 });
+    const transaction = undoTransactionDelete(db, {
+      token: req.body?.token, transactionId,
+      householdId: req.activeHouseholdAccess.household.id, userId: req.user.id,
+    });
+    if (!transaction) return res.status(409).json({ error: 'Undo is no longer available for this transaction.' });
+    return res.json({ transaction });
+  } catch (error) {
+    return sendError(res, error);
   }
 });
 

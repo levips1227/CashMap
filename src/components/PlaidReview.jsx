@@ -6,6 +6,7 @@ import { suggestCategory, suggestCreditAllocation } from './plaidSuggestions';
 import { suggestMatches } from './plaidMatching';
 import { planBulkReviews } from './plaidBulkReview';
 import { filterAndSortReviews } from './reviewList';
+import { useActionFeedback } from './useActionFeedback';
 
 function matches(entry, item) {
   const sign = item.direction === 'expense' ? 1 : -1;
@@ -28,9 +29,12 @@ function decisionFor(item, items, transactions, categories, drafts, accounts) {
 }
 
 function BulkEditDialog({ count, categories, onApply, onClose }) {
+  const { confirm } = useActionFeedback();
   const ref = useRef(null); const [search, setSearch] = useState(''); const [category, setCategory] = useState('');
   useEffect(() => { const dialog = ref.current; dialog.showModal(); return () => dialog.close(); }, []);
-  const dismiss = () => { if (!category || window.confirm('Discard the selected category?')) onClose(); };
+  const dismiss = async () => {
+    if (!category || await confirm({ title: 'Discard the selected category?', message: 'The review rows will keep their current categories.', confirmLabel: 'Discard' })) onClose();
+  };
   return <dialog ref={ref} className="transaction-dialog" aria-label="Edit selected bank transactions" onCancel={(event) => { event.preventDefault(); dismiss(); }} onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}><section className="panel"><div className="panel-head"><div><div className="kicker">Bulk edit</div><h2>Set category for {count} selected</h2></div><button type="button" className="soft-button" onClick={onClose}>Close</button></div>
     <p className="budget-help">This prepares the selected review rows. Transactions are only added when you choose Match / Post.</p>
     <label className="field"><span className="field-label">Search categories</span><input value={search} onChange={(event) => { setSearch(event.target.value); setCategory(''); }} placeholder="Search categories" /></label>
@@ -60,9 +64,13 @@ function CategorySearch({ value, onChange, options, title, onAdd }) {
 }
 
 function ReviewCategoryDialog({ children, onClose }) {
+  const { confirm } = useActionFeedback();
   const ref = useRef(null);
   useEffect(() => { const dialog = ref.current; dialog.showModal(); return () => dialog.close(); }, []);
-  return <dialog ref={ref} className="transaction-dialog" aria-label="Add category" onCancel={(event) => { event.preventDefault(); if (window.confirm('Discard the new category?')) onClose(); }} onClick={(event) => { if (event.target === event.currentTarget && window.confirm('Discard the new category?')) onClose(); }}>{children}</dialog>;
+  async function dismiss() {
+    if (await confirm({ title: 'Discard the new category?', message: 'The category has not been added to your budget.', confirmLabel: 'Discard' })) onClose();
+  }
+  return <dialog ref={ref} className="transaction-dialog" aria-label="Add category" onCancel={(event) => { event.preventDefault(); dismiss(); }} onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}>{children}</dialog>;
 }
 
 function ReviewItem({ item, accounts, categories, busy, onResolve, decision, onChange, selected, onSelect, onEditAccount, onAddCategory }) {
@@ -75,16 +83,29 @@ function ReviewItem({ item, accounts, categories, busy, onResolve, decision, onC
   const canPost = categories.includes(category) && item.workflow === 'review' && !item.matchedTransactionId;
   const act = () => mode === 'match' ? onResolve(item, { action:'match', transactionId:Number(matchId) }) : mode === 'transfer' ? onResolve(item, { action:'transfer', otherAccountId:Number(otherAccount), title }) : onResolve(item, { action:'create', category, title, ...(isCardCredit ? { statementCreditAllocation:creditAllocation } : {}) });
   return <>
-    <tr className={`review-table-row${expanded ? ' selected' : ''}`}>
-      <td><input type="checkbox" aria-label={`Select ${item.title} ${item.date}`} disabled={busy} checked={selected} onChange={(event) => onSelect(event.target.checked)} /></td>
-      <td><button type="button" className="review-row-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '\u25be' : '\u25b8'} {item.date}</button></td>
-      <td><input className="review-name-input" aria-label={`Name for ${item.title}`} value={title} onChange={(event) => onChange({ title: event.target.value })} /><small>Bank: {item.title}</small><small>{item.pending ? 'Pending' : 'Posted'}{item.workflow === 'changed' ? ' - Changed at bank' : item.workflow === 'removed-linked' ? ' - Removed at bank' : ''}</small></td>
-      <td>{account?.name || 'Map account first'}{openingConflict && <><small>Before account opening date {account.openingBalanceDate}</small><button type="button" className="link-button" onClick={() => onEditAccount(account)}>Edit opening balance</button></>}</td><td className="review-amount">{item.direction === 'expense' ? formatCurrency(item.amount) : '-'} </td><td className="review-amount">{item.direction === 'income' ? formatCurrency(item.amount) : '-'} </td>
-      <td className="review-choice">{item.workflow === 'removed-linked' ? 'Review removed item' : <><div className="review-inline-choice">{mode === 'category' ? <CategorySearch value={category} onChange={(value) => onChange({ category:value, categoryEdited:true })} options={categories} title={item.title} onAdd={(name) => onAddCategory(item, name)} /> : mode === 'match' ? <button type="button" className="review-match-trigger" onClick={() => setExpanded(true)}>{selectedMatch ? `${selectedMatch.date} - ${selectedMatch.title}` : `${suggested.length} suggested ${suggested.length === 1 ? 'match' : 'matches'} - select`}</button> : <select aria-label={`Transfer account for ${item.title}`} value={otherAccount} onChange={(event) => onChange({ otherAccount:event.target.value })}><option value="">Select transfer account</option>{accounts.filter((entry) => entry.id !== item.accountId && entry.trackingType !== 'loan').map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select>}
-        <div className="review-mode-buttons"><button type="button" className={mode === 'match' ? 'active' : ''} onClick={() => { onChange({ mode:'match' }); setExpanded(true); }}>Match</button><button type="button" className={mode === 'category' ? 'active' : ''} onClick={() => { onChange({ mode:'category' }); setExpanded(false); }}>Categorize</button><button type="button" className={mode === 'transfer' ? 'active' : ''} onClick={() => { onChange({ mode:'transfer' }); setExpanded(false); }}>Transfer</button></div></div>{mode === 'category' && isCardCredit && <label className="review-credit-allocation"><span>Credit applies to</span><select aria-label={`Credit allocation for ${item.title}`} value={creditAllocation} onChange={(event) => onChange({ creditAllocation:event.target.value, creditAllocationEdited:true })}><option value="" disabled>Choose statement</option><option value="previous">Previous statement payment</option><option value="current">Current statement</option></select>{creditSuggestion.source && <small>{creditSuggestion.source === 'History' ? 'Suggested from credit history' : 'Previous choices differ; choose a statement'}</small>}</label>}{mode === 'category' && suggestion.source && <small>{suggestion.source === 'Conflicting history' ? 'Multiple categories in history; choose one' : `Suggested from ${suggestion.source.toLowerCase()}`}</small>}</>}</td>
-      <td className="review-actions">{item.workflow === 'removed-linked' ? <button type="button" className="soft-button" disabled={busy} onClick={() => onResolve(item, { action:'ignore' })}>Keep entry</button> : <button type="button" className="soft-button" disabled={busy || (mode !== 'match' && !title.trim()) || (mode === 'category' && isCardCredit && !creditAllocation) || (openingConflict && mode !== 'match') || !item.accountId || (mode === 'match' ? !selectedMatch : mode === 'transfer' ? !otherAccount || item.workflow !== 'review' || Boolean(item.matchedTransactionId) : !canPost)} onClick={act}>{mode === 'match' ? 'Match' : 'Post'}</button>}<button type="button" className="link-button" disabled={busy} onClick={() => onResolve(item, { action:'ignore' })}>Ignore</button></td>
+    <tr role="row" className={`review-table-row${selected ? ' selected' : ''}`}>
+      <td role="cell" className="review-selection"><label><input type="checkbox" aria-label={`Select ${item.title} ${item.date}`} disabled={busy} checked={selected} onChange={(event) => onSelect(event.target.checked)} /></label></td>
+      <td role="cell" className="review-date"><button type="button" className="review-row-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '\u25be' : '\u25b8'} {item.date}</button></td>
+      <td role="cell" className="review-description"><input className="review-name-input" aria-label={`Name for ${item.title}`} value={title} onChange={(event) => onChange({ title: event.target.value })} />{(title !== item.title || item.title.length > 28) && <small className="review-bank-name">Bank: {item.title}</small>}</td>
+      <td role="cell" className="review-account">{account?.name || 'Map account first'}<small className="review-bank-status">{item.pending ? 'Pending' : 'Posted'}{item.workflow === 'changed' ? ' · Changed at bank' : item.workflow === 'removed-linked' ? ' · Removed at bank' : ''}</small>{openingConflict && <><small>Before account opening date {account.openingBalanceDate}</small><button type="button" className="link-button" onClick={() => onEditAccount(account)}>Edit opening balance</button></>}</td>
+      <td role="cell" className="review-amount"><span className={`review-signed-amount ${item.direction}`}>{item.direction === 'expense' ? '−' : '+'}{formatCurrency(item.amount)}</span></td>
+      <td role="cell" className="review-choice">
+        {item.workflow === 'removed-linked' ? 'Review removed item' : <>
+          <div className="review-inline-choice">
+            <div className="review-mode-buttons" role="group" aria-label={`Review action for ${item.title}`}>
+              <button type="button" aria-pressed={mode === 'match'} onClick={() => { onChange({ mode:'match' }); setExpanded(true); }}>Match</button>
+              <button type="button" aria-pressed={mode === 'category'} onClick={() => { onChange({ mode:'category' }); setExpanded(false); }}>Categorize</button>
+              <button type="button" aria-pressed={mode === 'transfer'} onClick={() => { onChange({ mode:'transfer' }); setExpanded(false); }}>Transfer</button>
+            </div>
+            {mode === 'category' ? <CategorySearch value={category} onChange={(value) => onChange({ category:value, categoryEdited:true })} options={categories} title={item.title} onAdd={(name) => onAddCategory(item, name)} /> : mode === 'match' ? <button type="button" className="review-match-trigger" onClick={() => setExpanded(true)}>{selectedMatch ? `${selectedMatch.date} · ${selectedMatch.title}` : `Choose a match (${suggested.length} suggested)`}</button> : <select aria-label={`Transfer account for ${item.title}`} value={otherAccount} onChange={(event) => onChange({ otherAccount:event.target.value })}><option value="">Select transfer account</option>{accounts.filter((entry) => entry.id !== item.accountId && entry.trackingType !== 'loan').map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select>}
+          </div>
+          {mode === 'category' && isCardCredit && <label className="review-credit-allocation"><span>Credit applies to</span><select aria-label={`Credit allocation for ${item.title}`} value={creditAllocation} onChange={(event) => onChange({ creditAllocation:event.target.value, creditAllocationEdited:true })}><option value="" disabled>Choose statement</option><option value="previous">Previous statement payment</option><option value="current">Current statement</option></select>{creditSuggestion.source && <small>{creditSuggestion.source === 'History' ? 'Suggested from credit history' : 'Previous choices differ; choose a statement'}</small>}</label>}
+          {mode === 'category' && suggestion.source && <small>{suggestion.source === 'Conflicting history' ? 'Multiple categories in history; choose one' : `Suggested from ${suggestion.source.toLowerCase()}`}</small>}
+        </>}
+      </td>
+      <td role="cell" className="review-actions">{item.workflow === 'removed-linked' ? <button type="button" className="soft-button" disabled={busy} onClick={() => onResolve(item, { action:'ignore' })}>Keep entry</button> : <button type="button" className="primary-button" disabled={busy || (mode !== 'match' && !title.trim()) || (mode === 'category' && isCardCredit && !creditAllocation) || (openingConflict && mode !== 'match') || !item.accountId || (mode === 'match' ? !selectedMatch : mode === 'transfer' ? !otherAccount || item.workflow !== 'review' || Boolean(item.matchedTransactionId) : !canPost)} onClick={act}>{mode === 'match' ? 'Match' : 'Post'}</button>}<button type="button" className="link-button" disabled={busy} onClick={() => onResolve(item, { action:'ignore' })}>Ignore</button></td>
     </tr>
-    {expanded && <tr className="review-detail-row"><td colSpan="8"><div className="review-detail">
+    {expanded && <tr role="row" className="review-detail-row"><td role="cell" colSpan="7"><div className="review-detail">
       {item.workflow === 'changed' && <p>Bank details changed. Your existing ledger entry was preserved; review it before resolving.</p>}
       {item.workflow === 'removed-linked' ? <p>Plaid removed this item. Your ledger entry was preserved.</p> : <>
         {!item.accountId && <p>Map this bank account in Accounts &gt; Bank connections before adding or matching.</p>}
@@ -97,7 +118,24 @@ function ReviewItem({ item, accounts, categories, busy, onResolve, decision, onC
   </>;
 }
 
+function ReviewHistory({ title, items, columns, cellsFor, empty }) {
+  return <details className="review-ignored">
+    <summary>{title} ({items.length})</summary>
+    {items.length ? <div className="table-wrap compact-table-wrap">
+      <table className="data-table compact-table" aria-label={title} role="table">
+        <thead role="rowgroup"><tr role="row">{columns.map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
+        <tbody role="rowgroup">{items.map((item) => (
+          <tr key={item.id} role="row">{cellsFor(item).map((cell, index) => (
+            <td key={columns[index]} role="cell"><span className="mobile-cell-label" aria-hidden="true">{columns[index]}</span>{cell}</td>
+          ))}</tr>
+        ))}</tbody>
+      </table>
+    </div> : <p>{empty}</p>}
+  </details>;
+}
+
 export default function PlaidReview({ items, accounts, transactions, categories, accountFilter, onAccountFilterChange, onPlaidChange, onLedgerChange, onEditAccount, onEditTransaction, onAddCategory, groups }) {
+  const { confirm, notifyUndo } = useActionFeedback();
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [search, setSearch] = useState('');
   const [notice, setNotice] = useState(''); const [selected, setSelected] = useState([]); const [drafts, setDrafts] = useState({}); const [editOpen, setEditOpen] = useState(false);
   const [newCategory, setNewCategory] = useState(null); const [categoryType, setCategoryType] = useState('expense'); const [categoryGroup, setCategoryGroup] = useState('');
@@ -107,10 +145,12 @@ export default function PlaidReview({ items, accounts, transactions, categories,
   const ignored = items.filter((item) => item.workflow === 'ignored');
   const resolved = items.filter((item) => item.workflow === 'matched' && (accountFilter === 'all' || item.accountId === Number(accountFilter)));
   const selectedItems = visible.filter((item) => selected.includes(item.id));
+  const accountName = (item) => accounts.find((account) => account.id === item.accountId)?.name || 'Unmapped';
   function sortBy(key) { setSort((current) => ({ key, direction:current.key === key && current.direction === 'asc' ? 'desc' : 'asc' })); }
   function sortHeader(key, label) { return <button type="button" className="review-sort" onClick={() => sortBy(key)}>{label} <span aria-hidden="true">{sort.key === key ? (sort.direction === 'asc' ? '▲' : '▼') : '↕'}</span></button>; }
   const change = (item, patch) => setDrafts((current) => ({ ...current, [item.id]: { ...current[item.id], ...patch } }));
   async function resolve(item, payload) {
+    if (payload.action === 'ignore') return ignoreItems([item]);
     setBusy(true); setError(''); setNotice('');
     try { await budgetApi.resolvePlaidItem(item.connectionId, item.id, payload); onPlaidChange(await budgetApi.getPlaid()); await onLedgerChange(); }
     catch (err) { setError(err.message || 'Could not resolve transaction.'); }
@@ -134,34 +174,110 @@ export default function PlaidReview({ items, accounts, transactions, categories,
     if (problems.length) setError(problems.join(' '));
     setBusy(false);
   }
-  async function ignoreSelected() {
-    if (!selectedItems.length) return;
+  async function ignoreItems(toIgnore) {
+    if (!toIgnore.length || busy) return;
+    const linked = toIgnore.some((item) => item.workflow !== 'review' || item.matchedTransactionId);
+    const noun = toIgnore.length === 1 ? 'bank item' : 'bank items';
+    if (!await confirm({
+      title: `Ignore ${toIgnore.length === 1 ? 'this' : 'these'} ${noun}?`,
+      message: linked ? 'Linked ledger entries will stay in place. The selection will leave the review queue.' : 'Move the selection to Ignored. Undo will be available after the move.',
+      confirmLabel: 'Ignore',
+      skipKey: linked ? undefined : 'bank-ignore',
+    })) return;
     setBusy(true); setError(''); setNotice('');
     const completed = []; const problems = [];
-    for (const item of selectedItems) {
-      try { await budgetApi.resolvePlaidItem(item.connectionId, item.id, { action:'ignore' }); completed.push(item.id); }
+    for (const item of toIgnore) {
+      try {
+        const result = await budgetApi.resolvePlaidItem(item.connectionId, item.id, { action:'ignore', onlyUnlinked: !linked });
+        completed.push({ connectionId: item.connectionId, id: item.id, updatedAt: result.updatedAt });
+      }
       catch (err) { problems.push(`${item.title}: ${err.message || 'Could not ignore.'}`); }
     }
-    setSelected((current) => current.filter((id) => !completed.includes(id)));
+    const completedIds = new Set(completed.map(({ id }) => id));
+    setSelected((current) => current.filter((id) => !completedIds.has(id)));
     try { onPlaidChange(await budgetApi.getPlaid()); await onLedgerChange(); }
     catch { problems.push('Could not refresh the review list. Refresh before retrying.'); }
-    if (completed.length) setNotice(`${completed.length} transaction${completed.length === 1 ? '' : 's'} moved to Ignored.`);
     if (problems.length) setError(problems.join(' '));
     setBusy(false);
+    if (completed.length) {
+      const pending = new Set(completed);
+      notifyUndo(`${completed.length} bank ${completed.length === 1 ? 'item moved' : 'items moved'} to Ignored.`, async () => {
+        const failures = await Promise.allSettled([...pending].map(async (item) => {
+          await budgetApi.resolvePlaidItem(item.connectionId, item.id, { action:'restore', expectedUpdatedAt: item.updatedAt });
+          pending.delete(item);
+        }));
+        onPlaidChange(await budgetApi.getPlaid());
+        await onLedgerChange();
+        const failed = failures.find((result) => result.status === 'rejected');
+        if (failed) throw failed.reason;
+      });
+    }
   }
   function applyCategory(category) {
     setDrafts((current) => { const next = { ...current }; for (const item of selectedItems) next[item.id] = { ...next[item.id], mode:'category', category, categoryEdited:true }; return next; });
     setEditOpen(false);
   }
-  return <section className="panel review-panel"><div className="panel-head"><div><div className="kicker">Bank transactions</div><h2>Review transactions</h2></div></div>
-    <p className="budget-help">Select a transaction to match it, categorize and add it, or record it as a transfer. Pending items remain projected.</p>
+  return <section className="panel review-panel"><div className="panel-head"><h2>Review transactions</h2></div>
+    <p className="budget-help">Pending bank transactions stay projected until they clear.</p>
     {error && <p className="banner error" role="alert">{error}</p>}
     {notice && <p className="banner success" role="status">{notice}</p>}
     {newCategory && <ReviewCategoryDialog onClose={() => setNewCategory(null)}><section className="panel"><div className="panel-head"><h2>Add category</h2><button type="button" className="soft-button" onClick={() => setNewCategory(null)}>Close</button></div><form onSubmit={async (event) => { event.preventDefault(); const group = categoryType === 'income' ? 'Income' : (categoryGroup || groups.find((name) => name !== 'Income' && !name.startsWith('Income: ')) || 'Usual Expenses'); if (await onAddCategory(newCategory.name, group)) { change(newCategory.item, { category: newCategory.name, categoryEdited: true }); setNewCategory(null); } }}><label className="field"><span className="field-label">Name</span><input required value={newCategory.name} onChange={(event) => setNewCategory({ ...newCategory, name: event.target.value })} /></label><label className="field"><span className="field-label">Type</span><select value={categoryType} onChange={(event) => setCategoryType(event.target.value)}><option value="expense">Expense</option><option value="income">Income</option></select></label>{categoryType === 'expense' && <label className="field"><span className="field-label">Expense group</span><select value={categoryGroup} onChange={(event) => setCategoryGroup(event.target.value)}><option value="">Default group</option>{groups.filter((name) => name !== 'Income' && !name.startsWith('Income: ')).map((name) => <option key={name}>{name}</option>)}</select></label>}<div className="form-actions"><button className="primary-button" type="submit">Add category</button><button className="soft-button" type="button" onClick={() => setNewCategory(null)}>Cancel</button></div></form></section></ReviewCategoryDialog>}
     {editOpen && <BulkEditDialog count={selectedItems.length} categories={categories} onApply={applyCategory} onClose={() => setEditOpen(false)} />}
-    <div className="review-toolbar"><input aria-label="Search bank transactions" placeholder="Search transactions" value={search} onChange={(event) => { setSearch(event.target.value); setSelected([]); }} /><select aria-label="Filter review transactions by account" value={accountFilter} onChange={(event) => { onAccountFilterChange(event.target.value); setSelected([]); }}><option value="all">All accounts</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select><span>{visible.length} of {reviews.length} to review</span><span>{selectedItems.length} selected</span><button type="button" className="soft-button" disabled={busy || !selectedItems.length} onClick={() => setEditOpen(true)}>Edit</button><button type="button" className="soft-button" disabled={busy || !selectedItems.length} onClick={ignoreSelected}>Ignore selected</button><button type="button" className="primary-button" disabled={busy || !selectedItems.length} onClick={resolveSelected}>Match / Post</button></div>
-    {reviews.length ? <div className="review-table-wrap"><table className="review-table"><thead><tr><th><input type="checkbox" aria-label="Select all visible transactions" checked={visible.length > 0 && visible.every((item) => selected.includes(item.id))} onChange={(event) => setSelected((current) => event.target.checked ? [...new Set([...current, ...visible.map((item) => item.id)])] : current.filter((id) => !visible.some((item) => item.id === id)))} /></th><th aria-sort={sort.key === "date" ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}>{sortHeader("date", "Date")}</th><th aria-sort={sort.key === "name" ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}>{sortHeader("name", "Bank description")}</th><th aria-sort={sort.key === "account" ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}>{sortHeader("account", "Account")}</th><th className="review-amount">Spent</th><th className="review-amount">Received</th><th>Match / categorize</th><th>Action</th></tr></thead><tbody>{visible.map((item) => <ReviewItem key={item.id} item={item} accounts={accounts} categories={categories} busy={busy} onResolve={resolve} onEditAccount={onEditAccount} onAddCategory={(item, name) => { setCategoryType(item.direction); setCategoryGroup(''); setNewCategory({ item, name }); }} decision={decisionFor(item, items, transactions, categories, drafts, accounts)} onChange={(patch) => change(item, patch)} selected={selected.includes(item.id)} onSelect={(checked) => setSelected((current) => checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />)}</tbody></table>{!visible.length && <div className="empty-state">No transactions match your search.</div>}</div> : <div className="empty-state">No Plaid transactions need review.</div>}
-    <details className="review-ignored"><summary>Matched and posted transactions ({resolved.length})</summary>{resolved.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date</th><th>Bank description</th><th>Ledger transaction</th><th>Account</th><th>Amount</th><th>Actions</th></tr></thead><tbody>{resolved.map((item) => { const entry = transactions.find((transaction) => transaction.id === item.matchedTransactionId); const action = ['create', 'transfer'].includes(item.resolution) ? 'unpost' : 'unmatch'; return <tr key={item.id}><td>{item.date}</td><td>{item.title}</td><td>{entry?.title || 'Unavailable'}</td><td>{accounts.find((account) => account.id === item.accountId)?.name || 'Unmapped'}</td><td>{formatCurrency(item.amount)}</td><td><div className="card-row-actions">{entry && <button type="button" className="link-button" onClick={() => onEditTransaction({ ...entry, sourceType:'manual' })}>Edit</button>}<button type="button" className="link-button" disabled={busy} onClick={() => { const message = action === 'unmatch' ? 'Unmatch this bank item and keep the ledger transaction?' : 'Unpost this item and remove its ledger transaction? Linked bank items return to review.'; if (window.confirm(message)) resolve(item, { action }); }}>{action === 'unmatch' ? 'Unmatch' : 'Unpost'}</button></div></td></tr>; })}</tbody></table></div> : <p>No matched or posted transactions for this account.</p>}</details>
-    <details className="review-ignored"><summary>Ignored transactions ({ignored.length})</summary>{ignored.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date</th><th>Transaction</th><th>Account</th><th>Amount</th><th></th></tr></thead><tbody>{ignored.map((item) => <tr key={item.id}><td>{item.date}</td><td>{item.title}</td><td>{accounts.find((account) => account.id === item.accountId)?.name || 'Unmapped'}</td><td>{item.direction === 'expense' ? '-' : '+'}{formatCurrency(item.amount)}</td><td><button type="button" className="link-button" disabled={busy} onClick={() => resolve(item, { action: 'restore' })}>Restore to review</button></td></tr>)}</tbody></table></div> : <p>No ignored transactions.</p>}</details>
+    {reviews.length > 0 && <>
+      <div className="review-toolbar">
+        <input aria-label="Search bank transactions" placeholder="Search transactions" value={search} onChange={(event) => { setSearch(event.target.value); setSelected([]); }} />
+        <select aria-label="Filter review transactions by account" value={accountFilter} onChange={(event) => { onAccountFilterChange(event.target.value); setSelected([]); }}><option value="all">All accounts</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>
+        <select className="review-mobile-sort" aria-label="Sort review transactions" value={`${sort.key}-${sort.direction}`} onChange={(event) => {
+          const [key, direction] = event.target.value.split('-');
+          setSort({ key, direction });
+        }}>
+          <option value="date-desc">Newest first</option><option value="date-asc">Oldest first</option>
+          <option value="name-asc">Bank name A–Z</option><option value="name-desc">Bank name Z–A</option>
+          <option value="account-asc">Account A–Z</option><option value="account-desc">Account Z–A</option>
+        </select>
+      </div>
+      <div className="review-bulk">
+        <label className="review-select-all"><input type="checkbox" aria-label="Select all visible transactions" disabled={busy || !visible.length} checked={visible.length > 0 && visible.every((item) => selected.includes(item.id))} onChange={(event) => setSelected((current) => event.target.checked ? [...new Set([...current, ...visible.map((item) => item.id)])] : current.filter((id) => !visible.some((item) => item.id === id)))} /> Select all</label>
+        <span aria-live="polite">{selectedItems.length ? `${selectedItems.length} selected` : `${visible.length} of ${reviews.length} to review`}</span>
+        <div className="review-bulk-actions" hidden={!selectedItems.length}>
+          <button type="button" className="soft-button" disabled={busy} onClick={() => setEditOpen(true)}>Edit</button>
+          <button type="button" className="soft-button" disabled={busy} onClick={() => ignoreItems(selectedItems)}>Ignore selected</button>
+          <button type="button" className="primary-button" disabled={busy} onClick={resolveSelected}>Match / Post</button>
+        </div>
+      </div>
+    </>}
+    {visible.length > 0 ? <div className="review-table-wrap">
+      <table className="review-table" aria-label="Bank transactions to review" role="table">
+        <thead role="rowgroup"><tr role="row">
+          <th scope="col"><span className="visually-hidden">Select</span></th>
+          <th scope="col" aria-sort={sort.key === 'date' ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>{sortHeader('date', 'Date')}</th>
+          <th scope="col" aria-sort={sort.key === 'name' ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>{sortHeader('name', 'Bank description')}</th>
+          <th scope="col" aria-sort={sort.key === 'account' ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>{sortHeader('account', 'Account')}</th>
+          <th scope="col" className="review-amount">Amount</th><th scope="col">Review method</th><th scope="col">Actions</th>
+        </tr></thead>
+        <tbody role="rowgroup">{visible.map((item) => <ReviewItem key={item.id} item={item} accounts={accounts} categories={categories} busy={busy} onResolve={resolve} onEditAccount={onEditAccount} onAddCategory={(item, name) => { setCategoryType(item.direction); setCategoryGroup(''); setNewCategory({ item, name }); }} decision={decisionFor(item, items, transactions, categories, drafts, accounts)} onChange={(patch) => change(item, patch)} selected={selected.includes(item.id)} onSelect={(checked) => setSelected((current) => checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />)}</tbody>
+      </table>
+    </div> : <div className="empty-state">{reviews.length ? 'No transactions match your search.' : 'No Plaid transactions need review.'}</div>}
+    <ReviewHistory title="Matched and posted transactions" items={resolved} columns={['Date', 'Bank description', 'Ledger transaction', 'Account', 'Amount', 'Actions']} empty="No matched or posted transactions for this account." cellsFor={(item) => {
+      const entry = transactions.find((transaction) => transaction.id === item.matchedTransactionId);
+      const unpost = ['create', 'transfer'].includes(item.resolution);
+      return [
+        item.date, item.title, entry?.title || 'Unavailable', accountName(item), formatCurrency(item.amount),
+        <div className="card-row-actions">
+          {entry && <button type="button" className="link-button" onClick={() => onEditTransaction({ ...entry, sourceType:'manual' })}>Edit</button>}
+          <button type="button" className="link-button" disabled={busy} onClick={async () => {
+            if (await confirm({
+              title: unpost ? 'Unpost this bank transaction?' : 'Unmatch this bank item?',
+              message: unpost ? 'Its ledger entry will be removed and linked bank items will return to review.' : 'The bank item will return to review and the ledger entry will be kept.',
+              confirmLabel: unpost ? 'Unpost' : 'Unmatch', danger: unpost,
+            })) resolve(item, { action: unpost ? 'unpost' : 'unmatch' });
+          }}>{unpost ? 'Unpost' : 'Unmatch'}</button>
+        </div>,
+      ];
+    }} />
+    <ReviewHistory title="Ignored transactions" items={ignored} columns={['Date', 'Transaction', 'Account', 'Amount', 'Actions']} empty="No ignored transactions." cellsFor={(item) => [
+      item.date, item.title, accountName(item), `${item.direction === 'expense' ? '−' : '+'}${formatCurrency(item.amount)}`,
+      <button type="button" className="link-button" disabled={busy} onClick={() => resolve(item, { action:'restore' })}>Restore to review</button>,
+    ]} />
   </section>;
 }

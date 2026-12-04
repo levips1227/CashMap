@@ -94,6 +94,22 @@ try {
   const cashResponse = await accountRequest({ name: 'Test checking', trackingType: 'cash', openingBalance: 1000, openingBalanceDate: '2026-01-01' });
   assert.equal(cashResponse.status, 201, await cashResponse.clone().text());
   const cashAccount = (await cashResponse.json()).account;
+  const standalone = await fetch(`${base}/api/transactions`, { method: 'POST', headers, body: JSON.stringify({
+    date: '2026-01-04', title: 'Standalone purchase', amount: 52.17, status: 'cleared', direction: 'expense', accountId: cashAccount.id, category: 'Groceries',
+  }) });
+  assert.equal(standalone.status, 201);
+  const standaloneEntry = (await standalone.json()).transaction;
+  const entryUrl = `${base}/api/transactions/${standaloneEntry.id}`;
+  assert.deepEqual(await (await fetch(`${entryUrl}/delete-options`, { headers })).json(), { canUndo: true });
+  const removed = await fetch(`${entryUrl}?undo=1`, { method: 'DELETE', headers });
+  assert.equal(removed.status, 200);
+  const { undo } = await removed.json();
+  assert.equal((await fetch(`${entryUrl}/delete-options`, { headers })).status, 404);
+  const restoreEntry = () => fetch(`${entryUrl}/undo-delete`, { method: 'POST', headers, body: JSON.stringify({ token: undo.token }) });
+  const recovered = await restoreEntry();
+  assert.equal(recovered.status, 200);
+  assert.deepEqual((await recovered.json()).transaction, standaloneEntry);
+  assert.equal((await restoreEntry()).status, 409);
   const cardResponse = await accountRequest({ name: 'Test card', trackingType: 'credit', accountType: 'Credit Card', openingBalance: 0, openingBalanceDate: '2026-01-01', creditDetails: { statementDay: 15, dueDay: 10, paymentAccountId: cashAccount.id, minimumEstimate: 200, weekendAdjustment: 'none', statementWeekendAdjustment: 'previous', statementClosingDates: ['2026-01-14', '2026-02-13'] } });
   assert.equal(cardResponse.status, 201, await cardResponse.clone().text());
   const cardAccount = (await cardResponse.json()).account;
@@ -103,6 +119,9 @@ try {
   const cardCharge = await fetch(`${base}/api/transactions`, { method: 'POST', headers, body: JSON.stringify({ date: '2026-01-05', title: 'Card purchase', amount: 75, status: 'cleared', direction: 'expense', accountId: cardAccount.id, category: 'Groceries' }) });
   assert.equal(cardCharge.status, 201, await cardCharge.clone().text());
   const savedCharge = (await cardCharge.json()).transaction;
+  const cardEntryUrl = `${base}/api/transactions/${savedCharge.id}`;
+  assert.deepEqual(await (await fetch(`${cardEntryUrl}/delete-options`, { headers })).json(), { canUndo: false });
+  assert.equal((await fetch(`${cardEntryUrl}?undo=1`, { method: 'DELETE', headers })).status, 409);
   const cardCredit = await fetch(`${base}/api/transactions`, { method:'POST', headers, body:JSON.stringify({ date:'2026-01-06', title:'Statement credit', amount:10, status:'cleared', direction:'income', accountId:cardAccount.id, category:'Groceries', statementCreditAllocation:'current', statementDate:'2026-01-04' }) });
   assert.equal(cardCredit.status, 201, await cardCredit.clone().text());
   const savedCredit = (await cardCredit.json()).transaction;

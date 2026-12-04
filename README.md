@@ -30,11 +30,23 @@ For OAuth institutions, register the exact HTTPS redirect URL in the Plaid Dashb
 - [Back up and restore](#data-and-backups)
 - [Reset an administrator](#resetting-an-administrator)
 - [Local development](#local-development)
+- [Responsive UI standard](#responsive-ui-standard)
 - [Dependency maintenance and checks](#dependency-maintenance-and-checks)
 - [Loan reports](#using-loan-reports)
 - [HTTPS and reverse proxy](#https-and-reverse-proxy)
 - [Installable web app](#installable-web-app)
 - [Versioning](#versioning)
+
+## Responsive UI Standard
+
+CashMap uses the same navigation, type, colors, and controls across screen sizes. The shared palette, spacing, and component rules live in [`src/workspace.css`](src/workspace.css).
+
+- **Navigation.** Keep the five destinations and their order consistent. Use the sidebar on wide screens, a horizontal row on tablets, and a bottom bar with safe-area padding on phones. Keep household switching and profile actions above the workspace.
+- **Hierarchy.** Give each page one visible title and each section one clear purpose. In Overview, show ending cash with the forecast, followed by supporting cash-flow figures, alerts, and account balances. Keep projection controls with Overview and Ledger.
+- **Surfaces and controls.** Use the shared light and dark canvas, panel, border, text, and semantic color tokens. Use the filled primary button for the main action in a section and use a text label alongside any color-coded state. Keep common phone controls at least 44 CSS pixels high.
+- **Financial data.** Use tabular numerals and align amounts for comparison. Keep chart axes and legends readable on small screens. Use tables when columns fit and labelled rows or cards for phone workflows, with the amount, status, and actions visible without sideways scrolling. Keep horizontal scrolling local to comparative views such as the multi-month budget sheet.
+- **Settings and confirmations.** Open Settings from the profile menu. Appearance & confirmations controls the theme and the browser’s prompts for standalone deletions and unlinked bank ignores. Those actions offer a short Undo banner. Changes with downstream effects use a mandatory confirmation.
+- **Browser checks.** Review a narrow phone, the desktop layout, and both themes. Exercise navigation, keyboard focus, filters, and each row action with populated and empty data.
 
 ## Runtime Requirements
 
@@ -400,7 +412,7 @@ Budget categories can share a name across income and expenses. When both types u
 
 CashMap's budget workspace uses its existing JSON data and transaction model. It is inspired by Actual Budget rather than connected to Actual's database. The previous isolated migration experiment is described in [the migration proof](docs/actual-budget-migration-proof.md); it did not replace the CashMap data store. See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution.
 
-Choose a month and one to six desktop columns. Edit a category's monthly budget directly and leave the field to save it. A zero amount is a monthly override of an ongoing default. Each month or category menu can copy the previous month?s budget or actual activity, set the budget to zero, or use the average cleared activity over the prior 3, 6, 9, or 12 months. These actions replace the selected month's category amounts after confirmation. The header shows expense-category totals. The table separates cleared activity from uncleared and recurring projected activity; select an amount to open its filtered transaction list. Transfers are excluded. Add categories with the plus on a group header; those categories are also available in transaction entry. Drag handles reorder groups or move categories, and the menus offer move controls, rename, hide, and sorting. Hidden items can be shown and restored. A group deletion moves its categories to Other; categories with transaction or recurring history cannot be deleted, but can be hidden. Renaming a category updates its linked transaction and recurring category labels. Category menus also provide carry-forward and notes controls. Tracking resets category balances unless carry-forward is enabled for that category; Envelope carries category balances, including overspending. The budget settings button opens the method and display settings; opening month, visible-month count, and summary collapse are device preferences. On narrow screens, the first selected month is shown.
+Choose a starting month and display up to three months side by side on desktop. Edit a category's monthly budget directly and leave the field to save it. A zero amount is a monthly override of an ongoing default. Each month or category menu can copy the previous month?s budget or actual activity, set the budget to zero, or use the average cleared activity over the prior 3, 6, 9, or 12 months. These actions replace the selected month's category amounts after confirmation. The header shows expense-category totals. The table separates cleared activity from uncleared and recurring projected activity; select an amount to open its filtered transaction list. Transfers are excluded. Add categories with the plus on a group header; those categories are also available in transaction entry. Drag handles reorder groups or move categories, and the menus offer move controls, rename, hide, and sorting. Hidden items can be shown and restored. A group deletion moves its categories to Other; categories with transaction or recurring history cannot be deleted, but can be hidden. Renaming a category updates its linked transaction and recurring category labels. Category menus also provide carry-forward and notes controls. Tracking resets category balances unless carry-forward is enabled for that category; Envelope carries category balances, including overspending. The budget settings button opens the method and display settings; opening month, visible-month count, and summary collapse are device preferences. On narrow screens, the first selected month is shown with one row of amounts per category.
 
 The workspace is still being validated against the full requested workflow: category and group management, live bank connections, complete envelope semantics, accessibility, and interactive desktop and phone layouts have not all been verified. Keep backups of the JSON data store before upgrading.
 

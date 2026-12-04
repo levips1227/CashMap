@@ -1,7 +1,6 @@
 import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CartesianGrid,
-  Legend,
   Line,
   LineChart,
   ReferenceLine,
@@ -11,7 +10,7 @@ import {
   YAxis,
 } from 'recharts';
 import { budgetApi } from './api';
-import { matchesLedgerScope } from './ledgerScope';
+import { matchesLedgerScope, matchesLedgerSearch } from './ledgerScope';
 import {
   addDays,
   buildBudgetInsights,
@@ -36,7 +35,7 @@ import {
   mergeLoanDebtRows,
 } from './debtPayoffUtils';
 import LegacyLoanManager from './LegacyLoanManager';
-import MobileTransactionLedger from './components/MobileTransactionLedger';
+import MobileTransactionLedger, { MobileLedgerSort } from './components/MobileTransactionLedger';
 import PlaidBankPanel from './components/PlaidBankPanel';
 import PlaidReview from './components/PlaidReview';
 import PlaidRecurringReview from './components/PlaidRecurringReview';
@@ -44,11 +43,16 @@ import { suggestCreditAllocation } from './components/plaidSuggestions';
 import CreditStatementReview from './components/CreditStatementReview';
 import SafeDateInput from './components/SafeDateInput';
 import ActualBudgetTable from './components/budget/ActualBudgetTable';
+import { ROUTINE_WARNINGS, useActionFeedback } from './components/useActionFeedback';
+import SettingsWorkspace, { SettingsCard } from './components/SettingsWorkspace';
+import { settingsGroupsFor } from './components/settingsSections';
 import { toActualCategoryGroups } from './components/budget/cashMapBudgetAdapter';
 import { deriveCategoryOptions } from './components/budget/categoryOptions';
 import { reorderGroups } from './components/budget/groupOrder';
 import { createMonthBudgetPayload } from './components/budget/monthActions';
 import packageInfo from '../package.json';
+import './workspace.css';
+import './settings.css';
 
 const VIEW_OPTIONS = [
   { id: 'overview', label: 'Overview' },
@@ -58,7 +62,79 @@ const VIEW_OPTIONS = [
   { id: 'budgets', label: 'Budgets' },
 ];
 
+const WORKSPACE_ICON_PATHS = {
+  overview: 'M3 13h8V3H3z M15 3h6v6h-6z M3 17h8v4H3z M15 13h6v8h-6z',
+  transactions: 'M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4',
+  accounts: 'M3 8h18v12H3z M3 8l3-4h13v4 M16 14h2',
+  loans: 'M3 19h18M5 15l5-5 4 3 6-8m-5 0h5v5',
+  budgets: 'M6 3h12v18H6z M9 8h6m-6 4h6m-6 4h4',
+  search: 'M15.5 15.5 21 21 M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0',
+  filter: 'M4 6h16M7 12h10m-7 6h4 M8 4v4m8 2v4m-4 2v4',
+  chevron: 'm9 6 6 6-6 6',
+  alert: 'M12 3 2.5 20h19z M12 9v4m0 3v.5',
+  user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
+};
+
+function WorkspaceIcon({ name }) {
+  return <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={WORKSPACE_ICON_PATHS[name]} /></svg>;
+}
+
+function WorkspaceHeader({ user, households, household, theme, onThemeChange, onSwitch, onSettings, onLogout }) {
+  const profile = useRef(null);
+  const profileButton = useRef(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    function dismiss(event) {
+      if (!profile.current?.contains(event.target)) setMenuOpen(false);
+    }
+    function closeOnEscape(event) {
+      if (event.key !== 'Escape') return;
+      setMenuOpen(false);
+      profileButton.current.focus();
+    }
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [menuOpen]);
+
+  return (
+    <header className="workspace-header">
+      <div className="workspace-brand">
+        <img src="/faviconNB.png" alt="" />
+        <div><span>CashMap</span><small>Map your money. Build your future.</small></div>
+      </div>
+      <div className="workspace-identity">
+        {households.length > 0 && (
+          <select aria-label="Active household" title={household?.name} value={household?.id || ''} onChange={(event) => onSwitch(Number(event.target.value))}>
+            {households.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        )}
+        <div className="workspace-profile" ref={profile}>
+          <button type="button" className="workspace-profile-toggle" ref={profileButton} aria-label="Profile menu" aria-expanded={menuOpen} aria-controls="workspace-profile-menu" onClick={() => setMenuOpen((open) => !open)}>
+            <WorkspaceIcon name="user" /><span>{user.username}</span>
+          </button>
+          <div id="workspace-profile-menu" className="workspace-profile-menu" hidden={!menuOpen}>
+            <div><strong>{user.username}</strong><small>{[user.role, household?.role].filter(Boolean).join(' · ')}</small></div>
+            <label className="quick-appearance">Appearance
+              <select value={theme} onChange={(event) => onThemeChange(event.target.value)}>
+                <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+              </select>
+            </label>
+            <button type="button" onClick={() => { setMenuOpen(false); onSettings(); }}>Settings</button>
+            <button type="button" onClick={() => { setMenuOpen(false); onLogout(); }}>Log out</button>
+          </div>
+        </div>
+      </div>
+    </header>
+  );
+}
+
 const PASSWORD_MIN_LENGTH = 8;
+const BUDGET_MONTH_COUNTS = [1, 2, 3];
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
 const APP_VERSION = packageInfo.version;
 const REMEMBERED_USERNAME_KEY = 'cashmap.rememberedUsername';
@@ -590,15 +666,6 @@ function directionClassName(direction) {
   return 'pill danger';
 }
 
-function rangeTitle(filters) {
-  const startMonth = filters.startDate.slice(0, 7);
-  const endMonth = filters.endDate.slice(0, 7);
-  if (startMonth === endMonth) {
-    return formatMonthLabel(filters.startDate);
-  }
-  return `${formatDateLabel(filters.startDate)} to ${formatDateLabel(filters.endDate)}`;
-}
-
 function getLedgerSelectionId(entry) {
   if (entry.sourceType === 'manual') return `manual:${entry.id}`;
   if (entry.sourceType === 'generated') return `generated:${entry.recurringRuleId}:${entry.occurrenceKey}`;
@@ -735,10 +802,15 @@ function hasUnsavedFields(map) {
   return [...map].some(([element, initial]) => element.isConnected && fieldValue(element) !== initial);
 }
 
-function TransactionDialog({ children, busy, onClose, label = 'Transaction entry' }) {
+function TransactionDialog({ children, busy, onClose, label = 'Transaction entry', guardEdits = true }) {
+  const { confirm } = useActionFeedback();
   const ref = useRef(null);
   const initialFields = useRef(new Map());
-  const dismiss = () => { if (!busy && (!hasUnsavedFields(initialFields.current) || window.confirm('Discard unsaved changes?'))) onClose(); };
+  async function dismiss() {
+    if (busy) return;
+    if (guardEdits && hasUnsavedFields(initialFields.current) && !await confirm({ title: 'Discard unsaved changes?', message: 'Your edits will be lost.', confirmLabel: 'Discard' })) return;
+    onClose();
+  }
   useEffect(() => {
     const dialog = ref.current;
     dialog.showModal();
@@ -768,16 +840,16 @@ function CreditForecastDetails({ entry, onClose, onEditAccount, onEditEntry }) {
     <div className="form-actions"><button type="button" className="soft-button" onClick={() => onEditAccount(entry.toAccount)}>Edit card settings</button></div></section></TransactionDialog>;
 }
 
-function SectionCard({ title, kicker, actions, children }) {
+function SectionCard({ title, kicker, actions, children, className = '' }) {
   return (
-    <section className="panel">
-      <div className="panel-head">
-        <div>
+    <section className={`panel ${className}`.trim()}>
+      {(title || kicker || actions) && <div className="panel-head">
+        {(title || kicker) && <div>
           {kicker ? <div className="kicker">{kicker}</div> : null}
-          <h2>{title}</h2>
-        </div>
+          {title && <h2>{title}</h2>}
+        </div>}
         {actions ? <div className="panel-actions">{actions}</div> : null}
-      </div>
+      </div>}
       {children}
     </section>
   );
@@ -1118,9 +1190,11 @@ function readWorkspacePosition() {
 }
 
 export default function App() {
+  const { confirm, notifyUndo, warnings, setWarningEnabled, clearNotices } = useActionFeedback();
   const [session, setSession] = useState({ status: 'loading', user: null });
   const initialPosition = useRef(readWorkspacePosition());
   const restoredScroll = useRef(false);
+  const budgetMonthStrip = useRef(null);
   const [data, setData] = useState({
     lookups: DEFAULT_LOOKUPS,
     households: [],
@@ -1140,12 +1214,14 @@ export default function App() {
   const [inviteToken, setInviteToken] = useState(getInviteTokenFromUrl);
   const [inviteInfo, setInviteInfo] = useState(null);
   const [filters, setFilters] = useState(() => ({ ...getInitialFilters(), ...(initialPosition.current.filters || {}) }));
+  const [showProjectionFilters, setShowProjectionFilters] = useState(false);
   const [activeView, setActiveView] = useState(() => VIEW_OPTIONS.some((view) => view.id === initialPosition.current.activeView) ? initialPosition.current.activeView : 'overview');
   const [transactionsSection, setTransactionsSection] = useState(() => ['ledger', 'review', 'recurring'].includes(initialPosition.current.transactionsSection) ? initialPosition.current.transactionsSection : 'ledger');
   const [reviewAccountFilter, setReviewAccountFilter] = useState('all');
   const [plaidState, setPlaidState] = useState(null);
   const [recurringSuggestion, setRecurringSuggestion] = useState(null);
   const [ledgerScope, setLedgerScope] = useState(() => initialPosition.current.ledgerScope || 'all');
+  const [ledgerSearch, setLedgerSearch] = useState('');
   const [accountsSection, setAccountsSection] = useState(() => ['accounts', 'connections', 'reconcile'].includes(initialPosition.current.accountsSection) ? initialPosition.current.accountsSection : 'accounts');
   const [accountDialogOpen, setAccountDialogOpen] = useState(false);
   const [creditForecastDetail, setCreditForecastDetail] = useState(null);
@@ -1201,7 +1277,10 @@ export default function App() {
   });
   const [budgetStartMode, setBudgetStartMode] = useState(() => { try { return localStorage.getItem('cashmap.budgetStartMode') === 'current' ? 'current' : 'remember'; } catch { return 'remember'; } });
   const [budgetVisibleMonths, setBudgetVisibleMonths] = useState(() => {
-    try { const value = Number(localStorage.getItem('cashmap.budgetVisibleMonths')); return Number.isInteger(value) && value >= 1 && value <= 6 ? value : 2; } catch { return 2; }
+    try {
+      const value = Number(localStorage.getItem('cashmap.budgetVisibleMonths'));
+      return Number.isInteger(value) && value >= 1 ? Math.min(value, BUDGET_MONTH_COUNTS.at(-1)) : 2;
+    } catch { return 2; }
   });
   const [budgetSummariesCollapsed, setBudgetSummariesCollapsed] = useState(() => { try { return localStorage.getItem('cashmap.budgetSummariesCollapsed') === 'true'; } catch { return false; } });
   const [budgetPlannerRows, setBudgetPlannerRows] = useState([]);
@@ -1215,6 +1294,7 @@ export default function App() {
   const [reconciliationDraft, setReconciliationDraft] = useState(getDefaultReconciliationDraft());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsInitialFields = useRef(new Map());
+  const settingsReturnScroll = useRef(0);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem('cashmap.theme', theme); } catch { /* preference storage is optional */ }
@@ -1239,7 +1319,6 @@ export default function App() {
     return () => { document.removeEventListener('click', closePopups); document.removeEventListener('keydown', closeOnEscape); };
   }, []);
   const [settingsTab, setSettingsTab] = useState('profile');
-  const [budgetSettingsTab, setBudgetSettingsTab] = useState('general');
   const [settingsCategoryName, setSettingsCategoryName] = useState('');
   const [settingsCategoryType, setSettingsCategoryType] = useState('expense');
   const [settingsBusy, setSettingsBusy] = useState(false);
@@ -1288,15 +1367,22 @@ export default function App() {
     return () => cancelAnimationFrame(frame);
   }, [session.status]);
   useEffect(() => { if (new URLSearchParams(window.location.search).has('oauth_state_id')) { setActiveView('accounts'); setAccountsSection('connections'); } }, []);
+  useEffect(() => {
+    const strip = budgetMonthStrip.current;
+    const selected = strip?.querySelector('[aria-current="date"]');
+    if (selected) strip.scrollLeft += selected.getBoundingClientRect().left - strip.getBoundingClientRect().left - (strip.clientWidth - selected.offsetWidth) / 2;
+  }, [activeView, budgetMonth, data.activeHousehold?.id, settingsOpen]);
 
   const lookups = data.lookups || DEFAULT_LOOKUPS;
   const isAdmin = session.user?.role === 'Admin';
+  const settingsGroups = settingsGroupsFor(session.user?.role);
   const activeHousehold = data.activeHousehold || null;
   const settingsHouseholdId = settingsTab === 'admin-households' ? adminSelectedHouseholdId : activeHousehold?.id;
   const canManageActiveHousehold = Boolean(activeHousehold?.canManage);
   const hasActiveHousehold = Boolean(activeHousehold?.id);
   useEffect(() => {
     let cancelled = false;
+    setLedgerSearch('');
     setReviewAccountFilter('all');
     setPlaidState(null);
     if (activeHousehold?.id) {
@@ -1443,13 +1529,15 @@ export default function App() {
       statusFilter: 'actual-cleared',
     }).rangeEndSnapshot.balances;
   }, [activeView, accountsSection, data.accounts, data.transactions, data.recurringRules, data.recurringOverrides]);
-  const sortedVisibleEntries = useMemo(
-    () => sortLedgerEntries(projection.visibleEntries.filter((entry) => matchesLedgerScope(entry, ledgerScope)).map((entry) => {
+  const sortedVisibleEntries = useMemo(() => {
+    const terms = ledgerSearch.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const formatters = { date: formatDateLabel, currency: formatCurrency };
+    const entries = projection.visibleEntries.filter((entry) => matchesLedgerScope(entry, ledgerScope) && matchesLedgerSearch(entry, terms, formatters));
+    return sortLedgerEntries(entries.map((entry) => {
       const showDestination = entry.toAccount && (selectedAccountFilter === entry.toAccountId || (selectedAccountFilter === 'all' && ledgerScope === 'credit' && entry.toAccount.trackingType === 'credit'));
       return showDestination ? { ...entry, accountBalanceAfter: entry.toAccountBalanceAfter } : entry;
-    }), ledgerSort),
-    [projection.visibleEntries, ledgerSort, ledgerScope, selectedAccountFilter],
-  );
+    }), ledgerSort);
+  }, [projection.visibleEntries, ledgerSort, ledgerScope, ledgerSearch, selectedAccountFilter]);
   const selectableLedgerEntries = sortedVisibleEntries.filter(isSelectableLedgerEntry);
   const selectedLedgerEntries = sortedVisibleEntries.filter((entry) => (
     selectedLedgerEntryIds.includes(getLedgerSelectionId(entry))
@@ -1676,6 +1764,8 @@ export default function App() {
       applyBootstrapPayload(payload);
     } catch (error) {
       if (error.status === 401) {
+        clearNotices();
+        setSettingsOpen(false);
         setSession({ status: 'anonymous', user: null });
         setData({
           lookups: DEFAULT_LOOKUPS,
@@ -1816,6 +1906,7 @@ export default function App() {
     setBusy(true);
     try {
       await budgetApi.logout();
+      clearNotices();
       setSession({ status: 'anonymous', user: null });
       setData({
         lookups: DEFAULT_LOOKUPS,
@@ -1852,11 +1943,45 @@ export default function App() {
     setBanner({ type: 'error', message: error.message || String(error) });
   }
 
-  function closeSettings() {
-    if (settingsBusy) return;
-    if (hasUnsavedFields(settingsInitialFields.current) && !window.confirm('Discard unsaved settings changes?')) return;
+  async function canLeaveSettings() {
+    if (settingsBusy) return false;
+    if (hasUnsavedFields(settingsInitialFields.current)) {
+      if (!await confirm({ title: 'Discard settings changes?', message: 'Your unsaved settings changes will be lost.', confirmLabel: 'Discard' })) return false;
+      if (['profile', 'security'].includes(settingsTab)) resetProfileDraft();
+      if (settingsTab === 'defaults') setAdminSettingsDraft(settingsDraftFromLookups(lookups));
+      if (settingsTab === 'users') { resetUserDraft(); setResetPasswordDraft({ userId: null, password: '', confirmPassword: '' }); }
+      if (['households', 'admin-households'].includes(settingsTab)) {
+        setHouseholdDraft({ name: 'My Household' });
+        setHouseholdRenameDraft((settingsTab === 'admin-households' ? adminSelectedHousehold?.name : data.activeHousehold?.name) || '');
+        setHouseholdInviteRole('Member');
+        setHouseholdAssignmentDraft({ userId: '', role: 'Member' });
+      }
+      if (settingsTab === 'categories') { setSettingsCategoryName(''); setSettingsCategoryType('expense'); }
+    }
     settingsInitialFields.current.clear();
+    return true;
+  }
+
+  async function closeSettings() {
+    if (!await canLeaveSettings()) return;
     setSettingsOpen(false);
+    requestAnimationFrame(() => window.scrollTo(0, settingsReturnScroll.current));
+  }
+
+  async function selectSettingsSection(id) {
+    if (id === settingsTab || !settingsGroups.some(({ sections }) => sections.some((section) => section.id === id))) return;
+    if (!await canLeaveSettings()) return;
+    setSettingsMessage({ type: '', message: '' });
+    setSettingsTab(id);
+    window.scrollTo(0, 0);
+  }
+
+  async function navigateWorkspace(id) {
+    if (settingsOpen && !await canLeaveSettings()) return;
+    if (activeView === id && !settingsOpen) return;
+    setSettingsOpen(false);
+    setActiveView(id);
+    window.scrollTo(0, 0);
   }
 
   function setSettingsNotice(type, message) {
@@ -1898,8 +2023,11 @@ export default function App() {
   }
 
   async function openSettings(tab = 'profile') {
-    const activeTab = ['budget', 'households', 'admin-households'].includes(tab) ? tab : isAdmin ? tab : 'profile';
+    const activeTab = settingsGroups.some(({ sections }) => sections.some(({ id }) => id === tab)) ? tab : 'profile';
+    if (settingsOpen) return selectSettingsSection(activeTab);
+    settingsReturnScroll.current = window.scrollY;
     setSettingsOpen(true);
+    window.scrollTo(0, 0);
     setSettingsTab(activeTab);
     setSettingsMessage({ type: '', message: '' });
     setAdminSettingsDraft(settingsDraftFromLookups(lookups));
@@ -1912,9 +2040,6 @@ export default function App() {
 
     setSettingsBusy(true);
     try {
-      if (activeTab === 'households') {
-        await refreshActiveHouseholdMembers();
-      }
       if (isAdmin) {
         const [settingsResponse, usersResponse] = await Promise.all([
           budgetApi.getSettings(),
@@ -1925,9 +2050,6 @@ export default function App() {
           ...(settingsResponse.settings || {}),
         }));
         setSettingsUsers(usersResponse.users || []);
-        if (activeTab === 'admin-households') {
-          await refreshAdminHouseholds();
-        }
       }
     } catch (error) {
       setSettingsNotice('error', error.message || 'Could not load settings.');
@@ -1937,9 +2059,11 @@ export default function App() {
   }
 
   async function switchActiveHousehold(householdId) {
+    if (settingsOpen && !await canLeaveSettings()) return;
     setBusy(true);
     try {
       const payload = await budgetApi.switchHousehold(householdId);
+      clearNotices();
       applyBootstrapPayload(payload);
       setSuccess('Household switched.');
     } catch (error) {
@@ -2072,7 +2196,7 @@ export default function App() {
 
   async function leaveHousehold(household) {
     if (!household?.id) return;
-    if (!window.confirm(`Leave ${household.name}?`)) return;
+    if (!await confirm({ title: `Leave ${household.name}?`, message: 'You will lose access to this household.', confirmLabel: 'Leave household' })) return;
     setSettingsBusy(true);
     setSettingsMessage({ type: '', message: '' });
     try {
@@ -2163,7 +2287,7 @@ export default function App() {
 
   async function removeCurrentAdminFromHousehold(household) {
     if (!household?.currentUserMembershipId) return;
-    if (!window.confirm(`Remove yourself from ${household.name}?`)) return;
+    if (!await confirm({ title: `Remove yourself from ${household.name}?`, message: 'This will remove your membership from the household.', confirmLabel: 'Remove' })) return;
     setSettingsBusy(true);
     setSettingsMessage({ type: '', message: '' });
     try {
@@ -2180,7 +2304,7 @@ export default function App() {
 
   async function removeMember(member) {
     const householdId = getTargetHouseholdId();
-    if (!window.confirm(`Remove ${member.username} from this household?`)) return;
+    if (!await confirm({ title: `Remove ${member.username}?`, message: 'This member will lose access to the household.', confirmLabel: 'Remove' })) return;
     setSettingsBusy(true);
     setSettingsMessage({ type: '', message: '' });
     try {
@@ -2392,7 +2516,7 @@ export default function App() {
       setSettingsNotice('error', 'Cannot delete the last admin.');
       return;
     }
-    if (!window.confirm(`Delete user "${user.username}"? This cannot be undone.`)) return;
+    if (!await confirm({ title: `Delete user "${user.username}"?`, message: 'This permanently deletes the user account.', confirmLabel: 'Delete user', danger: true })) return;
     setSettingsBusy(true);
     try {
       await budgetApi.deleteUser(user.id);
@@ -2695,7 +2819,7 @@ export default function App() {
       const initial = initialRows.find((entry) => entry.rowId === row.rowId);
       return initial && Math.abs(parseCurrencyInput(row.amount) - parseCurrencyInput(initial.amount)) >= 0.005;
     });
-    if (editingRuleId && scheduledDirty && !window.confirm('Scheduled transaction changes have not been saved. Saving the rule will close this window and discard those unsaved changes. Continue?')) return;
+    if (editingRuleId && scheduledDirty && !await confirm({ title: 'Save the rule and discard scheduled edits?', message: 'The current edits to scheduled transactions will be lost.', confirmLabel: 'Save rule' })) return;
     setBusy(true);
     setRuleDialogError('');
     try {
@@ -2789,7 +2913,11 @@ export default function App() {
     const enteredName = action === 'rename' ? window.prompt(`Rename ${kind}`, displayName)?.trim() : '';
     const newName = enteredName && incomeGroup ? `Income: ${enteredName.replace(/^Income: /, '')}` : enteredName;
     if (action === 'rename' && (!newName || newName === name)) return;
-    if (action === 'delete' && !window.confirm(kind === 'group' ? `Delete the group "${name}"? Its categories will move to the parent group; their activity and budgets will be kept.` : `Delete "${name}" and its budget amounts? Categories with transaction or recurring history cannot be deleted; use Hide instead.`)) return;
+    if (action === 'delete' && !await confirm({
+      title: `Delete "${name}"?`,
+      message: kind === 'group' ? 'Its categories will move to the parent group with their activity and budgets.' : 'This removes the category and its budget amounts. Use Hide for categories with transaction or recurring history.',
+      confirmLabel: 'Delete', danger: true,
+    })) return;
     try {
       const categories = kind === 'group' ? item.categories.map((category) => category.cashMapRow.category) : undefined;
       const save = () => budgetApi.editBudgetStructure({ kind, action, name, newName, direction: item.direction, categories });
@@ -2874,7 +3002,11 @@ export default function App() {
 
   async function applyBudgetMonthAction(month, action, selectedRow = null) {
     const labels = { copy: "copy the previous month's budgets", actual: "copy the previous month's actual activity", zero: 'set all category budgets to zero', 3: 'use the previous 3 months of cleared activity', 6: 'use the previous 6 months of cleared activity', 9: 'use the previous 9 months of cleared activity', 12: 'use the previous 12 months of cleared activity' };
-    if (!window.confirm(`For ${formatMonthLabel(`${month}-01`)}${selectedRow ? `, ${selectedRow.category}` : ''}, ${labels[action]}? This replaces ${selectedRow ? 'the category amount' : "that month's category amounts"}.`)) return;
+    if (!await confirm({
+      title: 'Replace budget amounts?',
+      message: `For ${formatMonthLabel(`${month}-01`)}${selectedRow ? `, ${selectedRow.category}` : ''}, ${labels[action]}. This replaces ${selectedRow ? 'the category amount' : "that month's category amounts"}.`,
+      confirmLabel: 'Replace amounts',
+    })) return;
     try {
       const save = async () => {
         const { budgets } = await budgetApi.listBudgets();
@@ -3222,7 +3354,7 @@ export default function App() {
 
   async function saveRecurringOverrideRows() {
     if (!recurringModalRule) return;
-    if (ruleDetailsDirty && !window.confirm('Rule detail changes have not been saved. Saving scheduled transactions will close this window and discard those unsaved changes. Continue?')) return;
+    if (ruleDetailsDirty && !await confirm({ title: 'Save the schedule and discard rule edits?', message: 'The current edits to the recurring rule will be lost.', confirmLabel: 'Save schedule' })) return;
     setBusy(true);
     setRuleDialogError('');
     try {
@@ -3282,7 +3414,7 @@ export default function App() {
   }
 
   async function removeAccount(id) {
-    if (!window.confirm('Delete this account? This only works if nothing references it yet.')) return;
+    if (!await confirm({ title: 'Delete this account?', message: 'You can delete an account only if it has no linked records.', confirmLabel: 'Delete account', danger: true })) return;
     setBusy(true);
     try {
       await budgetApi.deleteAccount(id);
@@ -3296,11 +3428,31 @@ export default function App() {
   }
 
   async function removeTransaction(id) {
-    const linked = (plaidState?.items || []).some((item) => item.matchedTransactionId === id && item.workflow !== 'superseded');
-    if (!window.confirm(linked ? 'Delete this ledger transaction and move its linked bank items to Ignored?' : 'Delete this transaction?')) return;
+    if (busy) return;
+    const entry = data.transactions.find((item) => item.id === id);
+    if (!entry) return;
     setBusy(true);
     try {
-      await budgetApi.deleteTransaction(id);
+      const { canUndo } = await budgetApi.getTransactionDeleteOptions(id);
+      const linked = (plaidState?.items || []).some((item) => item.matchedTransactionId === id && item.workflow !== 'superseded');
+      if (!await confirm({
+        title: 'Delete this transaction?',
+        message: canUndo ? 'The entry will leave the ledger. A temporary Undo banner will appear.' : linked
+          ? 'The ledger entry will be deleted and its linked bank items will move to Ignored.'
+          : 'This permanently removes the ledger entry. Check any related account or statement before deleting.',
+        confirmLabel: 'Delete transaction', danger: true, skipKey: canUndo ? 'transaction-delete' : undefined,
+      })) return;
+      const result = await budgetApi.deleteTransaction(id, { undo: canUndo });
+      if (result?.undo) {
+        const householdId = data.activeHousehold?.id;
+        setData((current) => current.activeHousehold?.id === householdId ? { ...current, transactions: current.transactions.filter((item) => item.id !== id) } : current);
+        notifyUndo(`Deleted ${entry.title}.`, async () => {
+          const { transaction } = await budgetApi.undoDeleteTransaction(id, result.undo.token);
+          setData((current) => current.activeHousehold?.id === householdId
+            ? { ...current, transactions: [...current.transactions.filter((item) => item.id !== id), transaction] } : current);
+        }, result.undo.expiresAt);
+        return;
+      }
       await loadWorkspace();
       try { setPlaidState(await budgetApi.getPlaid()); } catch { /* Ledger deletion succeeded; bank review will refresh when reloaded. */ }
       setSuccess(linked ? 'Transaction deleted; linked bank items moved to Ignored.' : 'Transaction deleted.');
@@ -3313,8 +3465,12 @@ export default function App() {
 
   async function undoPlaidLink(item) {
     const action = ['create', 'transfer'].includes(item.resolution) ? 'unpost' : 'unmatch';
-    const message = action === 'unmatch' ? 'Unmatch this bank item? The ledger transaction will remain and the bank item will return to review.' : 'Unpost this bank transaction? Its ledger entry will be removed and linked bank items will return to review.';
-    if (!window.confirm(message)) return;
+    const unpost = action === 'unpost';
+    if (!await confirm({
+      title: unpost ? 'Unpost this bank transaction?' : 'Unmatch this bank item?',
+      message: unpost ? 'Its ledger entry will be removed and linked bank items will return to review.' : 'The bank item will return to review and the ledger entry will be kept.',
+      confirmLabel: unpost ? 'Unpost' : 'Unmatch', danger: unpost,
+    })) return;
     setBusy(true);
     setTransactionError('');
     try {
@@ -3327,7 +3483,7 @@ export default function App() {
   }
 
   async function removeRule(id) {
-    if (!window.confirm('Delete this recurring rule and its overrides?')) return;
+    if (!await confirm({ title: 'Delete this recurring rule?', message: 'This removes the rule and its scheduled overrides.', confirmLabel: 'Delete rule', danger: true })) return;
     setBusy(true);
     try {
       await budgetApi.deleteRecurringRule(id);
@@ -3341,7 +3497,7 @@ export default function App() {
   }
 
   async function removeOverride(id) {
-    if (!window.confirm('Remove this occurrence override?')) return;
+    if (!await confirm({ title: 'Remove this occurrence override?', message: 'The transaction will use its recurring rule again.', confirmLabel: 'Remove override' })) return;
     setBusy(true);
     try {
       await budgetApi.deleteRecurringOverride(id);
@@ -3356,7 +3512,7 @@ export default function App() {
   }
 
   async function removeReconciliation(id) {
-    if (!window.confirm('Delete this reconciliation? Transactions will return to their prior statuses when known.')) return;
+    if (!await confirm({ title: 'Delete this reconciliation?', message: 'Transactions will return to their prior statuses when those statuses are known.', confirmLabel: 'Delete reconciliation', danger: true })) return;
     setBusy(true);
     try {
       await budgetApi.deleteReconciliation(id);
@@ -3519,70 +3675,78 @@ export default function App() {
     { label: 'Next 30 Days', startDate: today, endDate: addDays(today, 30) },
     { label: 'Next 90 Days', startDate: today, endDate: addDays(today, 90) },
   ];
-  const showsProjectionControls = hasActiveHousehold && (activeView === 'overview' || activeView === 'transactions');
-  const usesProjectionWindow = activeView === 'overview' || (activeView === 'transactions' && transactionsSection === 'ledger');
+  const currentView = VIEW_OPTIONS.find(({ id }) => id === activeView);
+  const cashAccountCount = activeCashAccounts.length || cashAccounts.length;
+  const netCashFlow = projection.totals.income - projection.totals.expenses;
+  const projectionControls = (
+    <section className="projection-controls" aria-label="Projection window">
+        <div className="range-pills projection-presets" role="group" aria-label="Projection window presets">
+          {projectionPresets.map(({ label, startDate, endDate }) => (
+            <FilterButton key={label} active={filters.startDate === startDate && filters.endDate === endDate} onClick={() => setFilters((current) => ({ ...current, startDate, endDate }))}>{label}</FilterButton>
+          ))}
+        </div>
+        <button className="projection-filter-button" type="button" aria-expanded={showProjectionFilters} aria-controls="projection-fields" onClick={() => setShowProjectionFilters((show) => !show)}>
+          <WorkspaceIcon name="filter" /><span>Filters</span>{(filters.statusFilter !== 'all' || filters.accountFilter !== 'all') && <span className="projection-filter-active">On</span>}
+        </button>
+        <div id="projection-fields" className="filters-grid projection-fields" data-expanded={showProjectionFilters}>
+          <Field label="Start date">
+            <SafeDateInput value={filters.startDate} onChange={(startDate) => setFilters((current) => ({ ...current, startDate }))} />
+          </Field>
+          <Field label="End date">
+            <SafeDateInput value={filters.endDate} onChange={(endDate) => setFilters((current) => ({ ...current, endDate }))} />
+          </Field>
+          <Field label="Status filter">
+            <select
+              value={filters.statusFilter}
+              onChange={(event) => setFilters((current) => ({ ...current, statusFilter: event.target.value }))}
+            >
+              {lookups.statusFilters.map((label) => {
+                const value = normalizeStatusFilterValue(label);
+                return (
+                  <option key={label} value={value}>
+                    {label}
+                  </option>
+                );
+              })}
+            </select>
+          </Field>
+          <Field label="Account">
+            <select
+              value={filters.accountFilter}
+              onChange={(event) => setFilters((current) => ({ ...current, accountFilter: event.target.value === 'all' ? 'all' : Number(event.target.value) }))}
+            >
+              <option value="all">All accounts</option>
+              {ledgerAccounts.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+    </section>
+  );
 
   return (
     <div className="app-shell">
-      <header className="hero">
-        <div className="hero-copy flex items-center gap-0">
-          <img src="/favicon2NB.png" alt="CashMap Logo" className="w-32 h-32 mr-4 self-start flex-shrink-0" />
-          <div>
-            <div className="kicker">Cash flow operating panel</div>
-            <h1>CashMap</h1>
-            <p>
-              Map Your Money. Build Your Future.
-            </p>
-          </div>
-        </div>
-        <div className="hero-actions">
-          <div className="user-chip">
-            {data.households.length ? (
-              <select
-                className="household-switcher"
-                value={data.activeHousehold?.id || ''}
-                onChange={(event) => switchActiveHousehold(Number(event.target.value))}
-              >
-                {data.households.map((household) => (
-                  <option key={household.id} value={household.id}>
-                    {household.name}{household.role ? ` · ${household.role}` : ''}
-                  </option>
-                ))}
-              </select>
-            ) : null}
-            <span>{session.user.username}</span>
-            <span className="user-role">{session.user.role}</span>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="Open settings"
-              title="Settings"
-              onClick={() => openSettings('profile')}
-            >
-              ⚙
-            </button>
-            <button type="button" className="soft-button" onClick={handleLogout}>
-              Log out
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <nav className="mobile-navigation" aria-label="Mobile navigation"><label htmlFor="mobile-view">Go to</label><select id="mobile-view" value={activeView} onChange={(event) => setActiveView(event.target.value)}>{VIEW_OPTIONS.map((view) => <option key={view.id} value={view.id} disabled={!hasActiveHousehold && view.id !== 'overview'}>{view.label}</option>)}</select></nav>
-      <nav className="view-tabs">
+      <WorkspaceHeader user={session.user} households={data.households} household={activeHousehold} theme={theme} onThemeChange={setTheme} onSwitch={switchActiveHousehold} onSettings={() => openSettings('profile')} onLogout={handleLogout} />
+      <nav className="workspace-nav" aria-label="Workspace navigation">
         {VIEW_OPTIONS.map((view) => (
           <button
             key={view.id}
             type="button"
-            className={`tab-button${activeView === view.id ? ' active' : ''}`}
+            aria-current={!settingsOpen && activeView === view.id ? 'page' : undefined}
             disabled={!hasActiveHousehold && view.id !== 'overview'}
-            onClick={() => setActiveView(view.id)}
+            onClick={() => navigateWorkspace(view.id)}
           >
-            {view.label}
+            <WorkspaceIcon name={view.id} /><span>{view.label}</span>
           </button>
         ))}
       </nav>
 
+      <main className="workspace-main">
+      {!settingsOpen && <>
+      <h1 className="workspace-title">{currentView?.label || 'Overview'}</h1>
       {banner.message ? (
         <div className={`banner ${banner.type === 'error' ? 'error' : 'success'}`}>
           {banner.message}
@@ -3638,103 +3802,28 @@ export default function App() {
         </section>
       ) : null}
 
-      {showsProjectionControls ? (
-      <section className="filters panel">
-        <div className="panel-head compact">
-          <div>
-            <div className="kicker">Projection Window</div>
-            <h2>{rangeTitle(filters)}</h2>
-          </div>
-          <div className="range-pills projection-presets" role="group" aria-label="Projection window presets">
-            {projectionPresets.map(({ label, startDate, endDate }) => (
-              <FilterButton key={label} active={filters.startDate === startDate && filters.endDate === endDate} onClick={() => setFilters((current) => ({ ...current, startDate, endDate }))}>{label}</FilterButton>
-            ))}
-          </div>
-        </div>
-        {!usesProjectionWindow && <p className="field-hint projection-hint">These dates apply to the overview and transaction ledger.</p>}
-        <div className="filters-grid">
-          <Field label="Start date">
-            <SafeDateInput value={filters.startDate} onChange={(startDate) => setFilters((current) => ({ ...current, startDate }))} />
-          </Field>
-          <Field label="End date">
-            <SafeDateInput value={filters.endDate} onChange={(endDate) => setFilters((current) => ({ ...current, endDate }))} />
-          </Field>
-          <Field label="Status filter">
-            <select
-              value={filters.statusFilter}
-              onChange={(event) => setFilters((current) => ({ ...current, statusFilter: event.target.value }))}
-            >
-              {lookups.statusFilters.map((label) => {
-                const value = normalizeStatusFilterValue(label);
-                return (
-                  <option key={label} value={value}>
-                    {label}
-                  </option>
-                );
-              })}
-            </select>
-          </Field>
-          <Field label="Account focus">
-            <select
-              value={filters.accountFilter}
-              onChange={(event) => setFilters((current) => ({ ...current, accountFilter: event.target.value === 'all' ? 'all' : Number(event.target.value) }))}
-            >
-              <option value="all">All accounts</option>
-              {ledgerAccounts.map((account) => (
-                <option key={account.id} value={account.id}>
-                  {account.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
-      </section>
-      ) : null}
+      {hasActiveHousehold && activeView === 'transactions' && <SectionNavigation label="Transactions sections" className="transaction-navigation" value={transactionsSection} onChange={setTransactionsSection} options={[["ledger", "Ledger"], ["review", `Review (${plaidReviewCount + simplefinReviewCount})`], ["recurring", "Recurring"]]} />}
+      {hasActiveHousehold && activeView === 'overview' && projectionControls}
 
       {hasActiveHousehold && activeView === 'overview' ? (
-        <div className="content-grid">
-          <section className="metric-grid overview-metric-grid">
-            <MetricCard
-              label="Ending Cash"
-              value={formatCurrency(projection.rangeEndSnapshot.total)}
-              meta={`Across ${activeCashAccounts.length || cashAccounts.length} active cash accounts`}
-              tone="cool"
-            />
-            <MetricCard
-              label="Net Cash Flow"
-              value={formatCurrency(projection.totals.income - projection.totals.expenses)}
-              meta={`${formatCurrency(projection.totals.income)} in and ${formatCurrency(projection.totals.expenses)} out`}
-              tone="teal"
-            />
-            <MetricCard
-              label="Projected Outflow"
-              value={formatCurrency(projection.totals.projectedExpenses)}
-              meta={`${formatCurrency(projection.totals.projectedIncome)} projected in`}
-              tone="sand"
-            />
-            <MetricCard
-              label="Low Balance Alerts"
-              value={String(projection.warnings.length)}
-              meta={projection.warnings.length ? 'Click to review current/future alerts' : 'No current/future low-balance warnings'}
-              tone={projection.warnings.length ? 'rose' : 'cool'}
-              onClick={() => setShowOverviewWarnings((current) => !current)}
-            />
-            <MetricCard
-              label="Budget Warnings"
-              value={String(budgetInsights.warnings.length)}
-              meta={budgetInsights.warnings.length ? `${formatMonthLabel(`${budgetMonth}-01`)} is projected over budget` : 'No category overages projected this month'}
-              tone={budgetInsights.warnings.length ? 'rose' : 'cool'}
-            />
-          </section>
-
-          <SectionCard title="Cash trajectory" kicker="Combined Forecast">
+        <div className="overview-grid">
+          <section className="panel forecast-panel" aria-labelledby="forecast-title">
+            <div className="forecast-head">
+              <div>
+                <span className="forecast-label">Ending cash</span>
+                <strong className="forecast-value">{formatCurrency(projection.rangeEndSnapshot.total)}</strong>
+                <p>{cashAccountCount} active cash {cashAccountCount === 1 ? 'account' : 'accounts'}</p>
+              </div>
+              <h2 id="forecast-title">Cash trajectory</h2>
+            </div>
             {projection.chartSeries.length ? (
-              <div className="chart-shell">
-                <ResponsiveContainer width="100%" height={320}>
-                  <LineChart data={projection.chartSeries} margin={{ top: 16, right: 16, left: 0, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="4 4" stroke="rgba(148, 163, 184, 0.18)" />
-                    <XAxis dataKey="label" minTickGap={24} stroke="var(--ink-3)" />
-                    <YAxis tickFormatter={formatCurrencyCompact} stroke="var(--ink-3)" width={84} />
+              <>
+              <div className="chart-shell forecast-chart">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={projection.chartSeries} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                    <CartesianGrid vertical={false} stroke="var(--line)" />
+                    <XAxis dataKey="label" minTickGap={18} tick={{ fontSize: 11, fill: 'var(--ink-3)' }} tickLine={false} axisLine={false} tickMargin={9} />
+                    <YAxis tickFormatter={formatCurrencyCompact} tick={{ fontSize: 11, fill: 'var(--ink-3)' }} tickLine={false} axisLine={false} width={46} />
                     <Tooltip
                       formatter={(value, key) => {
                         if (key === 'total') return [formatCurrency(value), 'Total cash'];
@@ -3743,9 +3832,7 @@ export default function App() {
                       }}
                       labelFormatter={(value, payload) => payload?.[0]?.payload?.date ? formatDateLabel(payload[0].payload.date) : value}
                     />
-                    <Legend wrapperStyle={{ color: 'var(--ink-1)' }} formatter={(value) => <span className="chart-legend-label">{value}</span>} />
-                    <ReferenceLine y={0} stroke="#f97316" strokeDasharray="6 6" />
-                    <Line type="monotone" dataKey="total" stroke="var(--primary)" strokeWidth={3} dot={false} name="Total cash" />
+                    <ReferenceLine y={0} stroke="var(--line)" strokeDasharray="4 4" />
                     {chartAccounts.map((account) => (
                       <Line
                         key={account.id}
@@ -3755,17 +3842,48 @@ export default function App() {
                         strokeWidth={2}
                         dot={false}
                         name={account.name}
+                        isAnimationActive={false}
                       />
                     ))}
+                    <Line type="monotone" dataKey="total" stroke="var(--chart-total)" strokeWidth={3} dot={false} name="Total cash" isAnimationActive={false} />
                   </LineChart>
                 </ResponsiveContainer>
               </div>
+              <ul className="forecast-legend" aria-label="Chart series">
+                <li><span style={{ background: 'var(--chart-total)' }} />Total cash</li>
+                {chartAccounts.map((account) => <li key={account.id}><span style={{ background: `light-dark(${account.color || '#155eef'}, color-mix(in srgb, ${account.color || '#155eef'} 45%, white))` }} />{account.name}</li>)}
+              </ul>
+              </>
             ) : (
               <div className="empty-state">No balances exist in this range yet. Add an account or transaction to start forecasting.</div>
             )}
-          </SectionCard>
+          </section>
 
-          <SectionCard title="Accounts under watch" kicker="Balance health">
+          <aside className="overview-summary" aria-label="Cash flow summary">
+            <div className="overview-metrics">
+              <MetricCard label="Net cash flow" value={formatCurrency(netCashFlow)} meta={`${formatCurrency(projection.totals.income)} in · ${formatCurrency(projection.totals.expenses)} out`} tone={netCashFlow < 0 ? 'rose' : netCashFlow > 0 ? 'teal' : 'cool'} />
+              <MetricCard label="Projected outflow" value={formatCurrency(projection.totals.projectedExpenses)} meta={`${formatCurrency(projection.totals.projectedIncome)} projected in`} />
+            </div>
+            <div className="panel overview-alerts">
+              <button type="button" className="overview-alert" onClick={() => setShowOverviewWarnings((current) => !current)} aria-expanded={showOverviewWarnings} aria-controls="overview-balance-alerts">
+                <WorkspaceIcon name="alert" /><span>Low balance alerts</span><strong>{projection.warnings.length}</strong><WorkspaceIcon name="chevron" />
+              </button>
+              <div id="overview-balance-alerts" className="overview-alert-detail" hidden={!showOverviewWarnings}>
+                {projection.warnings.length ? projection.warnings.map((warning) => (
+                  <div key={`${warning.accountId}-${warning.minBalanceDate}`} className="overview-warning">
+                    <strong>{warning.accountName}</strong>
+                    <span>{warning.severity === 'below-floor' ? 'Below account floor' : 'Low balance'} · {formatCurrency(warning.minBalance)}</span>
+                    <span>{formatDateLabel(warning.minBalanceDate)}</span>
+                  </div>
+                )) : <p>No current or future low-balance alerts in this window.</p>}
+              </div>
+              <button type="button" className="overview-alert" title={formatMonthLabel(`${budgetMonth}-01`)} onClick={() => { setActiveView('budgets'); window.scrollTo(0, 0); }}>
+                <WorkspaceIcon name="budgets" /><span>Budget warnings <small>{formatMonthLabel(`${budgetMonth}-01`)}</small></span><strong>{budgetInsights.warnings.length}</strong><WorkspaceIcon name="chevron" />
+              </button>
+            </div>
+          </aside>
+
+          <SectionCard title="Accounts under watch" className="overview-accounts">
             <div className="account-card-grid overview-account-card-grid">
               {projection.accountSummaries.map((account) => (
                 <article key={account.id} className={`account-card${account.needsAttention ? ' danger' : account.lowCash ? ' warning' : ''}`}>
@@ -3775,13 +3893,13 @@ export default function App() {
                       <h3>{account.name}</h3>
                       <p>{account.institution || account.accountType}</p>
                     </div>
+                    <div className="account-balance">{formatCurrency(account.endBalance)}</div>
                   </div>
-                  <div className="account-balance">{formatCurrency(account.endBalance)}</div>
-                  <div className="account-meta">
-                    <span>Start {formatCurrency(account.startBalance)}</span>
-                    <span>Range change {formatCurrency(account.delta)}</span>
-                    <span>Lowest {formatCurrency(account.minBalance)} on {formatDateLabel(account.minBalanceDate)}</span>
-                  </div>
+                  <dl className="overview-account-meta">
+                    <div><dt>Start</dt><dd>{formatCurrency(account.startBalance)}</dd></div>
+                    <div><dt>Change</dt><dd>{formatCurrency(account.delta)}</dd></div>
+                    <div><dt>Lowest</dt><dd>{formatCurrency(account.minBalance)} <small>{formatDateLabel(account.minBalanceDate)}</small></dd></div>
+                  </dl>
                   <div className="card-row-actions">
                     <button type="button" className="soft-button" onClick={() => editAccount(account)}>
                       Edit account
@@ -3795,30 +3913,12 @@ export default function App() {
             </div>
           </SectionCard>
 
-          {showOverviewWarnings ? (
-            <SectionCard title="Warnings and upcoming pressure" kicker="Overdraft prevention">
-              {projection.warnings.length ? (
-                <div className="warning-list">
-                  {projection.warnings.map((warning) => (
-                    <div key={`${warning.accountId}-${warning.minBalanceDate}`} className={`warning-item ${warning.severity}`}>
-                      <strong>{warning.accountName}</strong>
-                      <span>{warning.severity === 'below-floor' ? 'Drops below the account floor' : 'Gets close to empty'}</span>
-                      <span>{formatCurrency(warning.minBalance)} on {formatDateLabel(warning.minBalanceDate)}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="empty-state">No current or future overdraft warnings in the selected window.</div>
-              )}
-            </SectionCard>
-          ) : null}
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'transactions' && <SectionNavigation label="Transactions sections" value={transactionsSection} onChange={setTransactionsSection} options={[["ledger", "Ledger"], ["review", `Review Transactions (${plaidReviewCount + simplefinReviewCount})`], ["recurring", "Recurring Transactions"]]} />}
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} />}
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && simplefinReviewCount > 0 && <section className="panel">{(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review' && (reviewAccountFilter === 'all' || Number(item.accountId) === Number(reviewAccountFilter))).map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}</section>}
-      {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" className={accountsSection === 'accounts' ? 'accounts-page-nav' : undefined} value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Account Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
+      {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" className="accounts-page-nav" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
 
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'ledger' ? (
         <div className="content-grid transactions-page">
@@ -4018,20 +4118,33 @@ export default function App() {
             )}
           </SectionCard>
           </TransactionDialog>}
-          <SectionCard title="Transaction Ledger" kicker="Projected and recorded transactions" actions={<button type="button" className="primary-button" disabled={busy} onClick={() => { closeTransactionEditor(); setTransactionEntryMode('single'); setTransactionDialogOpen(true); }}>Add Transaction</button>}>
-            <div className="ledger-scope-bar" role="group" aria-label="Transaction view"><div className="entry-mode-toggle">{[['all', 'All activity'], ['cash', 'Cash flow'], ['credit', 'Credit cards']].map(([value, label]) => <button type="button" key={value} className={`soft-button${ledgerScope === value ? ' active' : ''}`} aria-pressed={ledgerScope === value} onClick={() => { setLedgerScope(value); setSelectedLedgerEntryIds([]); }}>{label}</button>)}</div><label>Account <select aria-label="Ledger account" value={filters.accountFilter} onChange={(event) => setFilters((current) => ({ ...current, accountFilter: event.target.value === 'all' ? 'all' : Number(event.target.value) }))}><option value="all">All accounts</option>{ledgerAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label></div>
+          <SectionCard title="Transaction ledger" className="ledger-view" actions={<button type="button" className="primary-button" disabled={busy} onClick={() => { closeTransactionEditor(); setTransactionEntryMode('single'); setTransactionDialogOpen(true); }}>Add transaction</button>}>
+            {projectionControls}
+            <div className="ledger-scope-bar">
+              <div className="entry-mode-toggle" role="group" aria-label="Transaction view">{[['all', 'All activity'], ['cash', 'Cash flow'], ['credit', 'Credit cards']].map(([value, label]) => (
+                <button type="button" key={value} className={`soft-button${ledgerScope === value ? ' active' : ''}`} aria-pressed={ledgerScope === value} onClick={() => { setLedgerScope(value); setSelectedLedgerEntryIds([]); }}>{label}</button>
+              ))}</div>
+              <div className="ledger-search">
+                <WorkspaceIcon name="search" />
+                <input type="search" aria-label="Search transactions" placeholder="Search transactions" value={ledgerSearch}
+                  onChange={(event) => { setLedgerSearch(event.target.value); setSelectedLedgerEntryIds([]); }} />
+              </div>
+            </div>
             <div className="ledger-toolbar">
               <label className="check-cell ledger-select-all">
                 <input
                   type="checkbox"
+                  aria-label="Select all visible ledger transactions"
                   checked={allVisibleLedgerSelected}
                   disabled={!selectableLedgerEntries.length}
                   onChange={toggleAllVisibleLedgerEntries}
                 />
-                <span>{selectedLedgerEntries.length} selected</span>
+                <span>{selectedLedgerEntries.length ? `${selectedLedgerEntries.length} selected` : 'Select all'}</span>
               </label>
-              <div className="ledger-bulk-actions">
+              <MobileLedgerSort sort={ledgerSort} onSortChange={setLedgerSort} />
+              <div className="ledger-bulk-actions" hidden={!selectedLedgerEntries.length}>
                 <select
+                  aria-label="Status for selected ledger transactions"
                   value={bulkLedgerStatus}
                   onChange={(event) => setBulkLedgerStatus(event.target.value)}
                   disabled={!selectedLedgerEntries.length || busy}
@@ -4054,7 +4167,7 @@ export default function App() {
                 ) : null}
               </div>
             </div>
-            <MobileTransactionLedger editingKey={inlineTransactionKey} editor={ledgerEditor} entries={sortedVisibleEntries} sort={ledgerSort} onSortChange={setLedgerSort} isSelectable={isSelectableLedgerEntry} isSelected={(entry) => selectedLedgerEntryIds.includes(getLedgerSelectionId(entry))} onToggle={toggleLedgerEntrySelection} onEdit={editTransaction} onDelete={removeTransaction} statusClassName={statusClassName} directionClassName={directionClassName} />
+            <MobileTransactionLedger editingKey={inlineTransactionKey} editor={ledgerEditor} entries={sortedVisibleEntries} emptyMessage={ledgerSearch.trim() ? 'No transactions match your search.' : undefined} isSelectable={isSelectableLedgerEntry} isSelected={(entry) => selectedLedgerEntryIds.includes(getLedgerSelectionId(entry))} onToggle={toggleLedgerEntrySelection} onEdit={editTransaction} onDelete={removeTransaction} statusClassName={statusClassName} directionClassName={directionClassName} />
             <div className="table-wrap ledger-table-wrap">
               <table className="data-table ledger-table">
                 <thead>
@@ -4147,7 +4260,7 @@ export default function App() {
               </table>
               {!sortedVisibleEntries.length ? (
                 <div className="empty-state">
-                  No transactions match this date range and filter yet.
+                  {ledgerSearch.trim() ? 'No transactions match your search.' : 'No transactions match this date range and filter yet.'}
                 </div>
               ) : null}
             </div>
@@ -4370,20 +4483,20 @@ export default function App() {
           </SectionCard>
           </TransactionDialog>}
 
-          <SectionCard title="Recurring schedule" kicker="Projection engine" actions={<button type="button" className="primary-button" disabled={busy} onClick={() => { resetRuleEditor(); setRuleDialogTab('details'); setRuleDialogError(''); setRuleDialogOpen(true); }}>Add Rule</button>}>
-            <div className="table-wrap">
-              <table className="data-table recurring-table"><thead><tr><th>Rule</th><th>Direction</th><th>Category</th><th>Amount</th><th>Next occurrence</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+          <SectionCard title="Recurring schedule" className="recurring-schedule" actions={<button type="button" className="primary-button" disabled={busy} onClick={() => { resetRuleEditor(); setRuleDialogTab('details'); setRuleDialogError(''); setRuleDialogOpen(true); }}>Add rule</button>}>
+            <div className="table-wrap recurring-table-wrap">
+              <table className="data-table recurring-table" aria-label="Recurring rules" role="table"><thead role="rowgroup"><tr role="row"><th scope="col">Rule</th><th scope="col">Direction</th><th scope="col">Category</th><th scope="col">Amount</th><th scope="col">Next occurrence</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody role="rowgroup">
               {data.recurringRules.map((rule) => {
                 const preview = getRulePreview(rule, data.recurringOverrides, data.transactions, 3650, 1);
                 return (
-                  <tr key={rule.id}>
-                    <td><div className="table-primary">{rule.title}</div><div className="table-secondary">{describeRecurringRule(rule, accountMap)}</div></td>
-                    <td><span className={directionClassName(rule.direction)}>{rule.direction}</span></td>
-                    <td>{rule.category || '—'}</td>
-                    <td>{formatCurrency(rule.amount)}</td>
-                    <td>{preview[0] ? <><div>{formatDateLabel(preview[0].date)}</div><div className="table-secondary">{formatCurrency(preview[0].amount)}</div></> : '—'}</td>
-                    <td><span className={rule.status === 'active' ? 'pill success' : 'pill muted'}>{rule.status}</span></td>
-                    <td><div className="card-row-actions"><button type="button" className="link-button" onClick={() => editRule(rule)}>Edit</button><button type="button" className="link-button danger" onClick={() => removeRule(rule.id)}>Delete</button></div></td>
+                  <tr role="row" key={rule.id}>
+                    <td role="cell" className="recurring-rule-name"><div className="table-primary">{rule.title}</div><div className="table-secondary">{describeRecurringRule(rule, accountMap)}</div></td>
+                    <td role="cell" className="recurring-direction"><span className={directionClassName(rule.direction)}>{rule.direction}</span></td>
+                    <td role="cell" className="recurring-category"><span className="mobile-cell-label">Category</span>{rule.category || '—'}</td>
+                    <td role="cell" className="recurring-amount">{formatCurrency(rule.amount)}</td>
+                    <td role="cell" className="recurring-occurrence"><span className="mobile-cell-label">Next occurrence</span>{preview[0] ? <><div>{formatDateLabel(preview[0].date)}</div>{Number(preview[0].amount) !== Number(rule.amount) && <div className="table-secondary">{formatCurrency(preview[0].amount)}</div>}</> : '—'}</td>
+                    <td role="cell" className="recurring-status"><span className={rule.status === 'active' ? 'pill success' : 'pill muted'}>{rule.status}</span></td>
+                    <td role="cell" className="recurring-actions"><div className="card-row-actions"><button type="button" className="link-button" aria-label={`Edit ${rule.title}`} onClick={() => editRule(rule)}>Edit</button><button type="button" className="link-button danger" aria-label={`Delete ${rule.title}`} onClick={() => removeRule(rule.id)}>Delete</button></div></td>
                   </tr>
                 );
               })}
@@ -4791,8 +4904,6 @@ export default function App() {
       {hasActiveHousehold && activeView === 'budgets' ? (
         <div className="content-grid budget-page">
           <SectionCard
-            title="Budget"
-            kicker="Plan across months"
             actions={(
               <div className="budget-toolbar">
                 <div className="budget-month-nav">
@@ -4801,13 +4912,13 @@ export default function App() {
                   <button type="button" className="soft-button" aria-label="Next month" onClick={() => setBudgetMonth((month) => shiftMonthKey(month, 1))}>›</button>
                 </div>
                 <span className="budget-mode-chip">{data.budgetPreferences?.mode === 'envelope' ? 'Envelope' : 'Tracking'} method</span>
-                <label className="budget-month-count">Months <select aria-label="Number of months displayed" value={budgetVisibleMonths} onChange={(event) => setBudgetVisibleMonths(Number(event.target.value))}>{Array.from({ length: 6 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1} {index === 0 ? 'month' : 'months'}</option>)}</select></label>
+                <label className="budget-month-count">Months <select aria-label="Number of months displayed" value={budgetVisibleMonths} onChange={(event) => setBudgetVisibleMonths(Number(event.target.value))}>{BUDGET_MONTH_COUNTS.map((count) => <option key={count} value={count}>{count} {count === 1 ? 'month' : 'months'}</option>)}</select></label>
                 <button type="button" className="soft-button budget-settings-button" aria-label="Budget settings" title="Budget settings" onClick={() => openSettings('budget')}>⚙</button>
               </div>
             )}
           >
             <div className="budget-workspace-months" style={{ '--budget-months': budgetVisibleMonths }}>
-              <nav className="budget-month-strip" aria-label="Choose budget month">{Array.from({ length: 19 }, (_, index) => shiftMonthKey(budgetMonth, index - 6)).map((month) => <button type="button" key={month} aria-current={month === budgetMonth ? 'date' : undefined} className={budgetMonths.includes(month) ? 'selected' : ''} onClick={() => setBudgetMonth(month)}>{new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }).format(new Date(`${month}-01T00:00:00Z`))} <small>{month.slice(0, 4)}</small></button>)}</nav>
+              <nav ref={budgetMonthStrip} className="budget-month-strip" aria-label="Choose budget month">{Array.from({ length: 19 }, (_, index) => shiftMonthKey(budgetMonth, index - 6)).map((month) => <button type="button" key={month} aria-current={month === budgetMonth ? 'date' : undefined} className={budgetMonths.includes(month) ? 'selected' : ''} onClick={() => setBudgetMonth(month)}>{new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' }).format(new Date(`${month}-01T00:00:00Z`))} <small>{month.slice(0, 4)}</small></button>)}</nav>
               <div className="budget-sheet-scroll"><div className="budget-sheet" style={{ '--budget-months': budgetVisibleMonths }}>
                 <div className={`budget-month-cards${budgetSummariesCollapsed ? ' budget-summaries-collapsed' : ''}`}><div className="budget-month-spacer" aria-hidden="true" />
                   {budgetMonthSpecs.map(({ month, insights }) => {
@@ -5023,76 +5134,14 @@ export default function App() {
         </div>
       ) : null}
 
-      <AppFooter />
-      {creditForecastDetail && <CreditForecastDetails entry={creditForecastDetail} onClose={() => setCreditForecastDetail(null)} onEditAccount={(account) => { setCreditForecastDetail(null); if (account) editAccount(account); }} onEditEntry={(item) => { setCreditForecastDetail(null); editTransaction(item); setInlineTransactionKey(null); setTransactionDialogOpen(true); }} />}
+      </>}
 
-      {settingsOpen ? (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title" onFocusCapture={(event) => { if (event.target.closest('form')) rememberInitialField(settingsInitialFields.current, event.target); }} onClick={(event) => { if (event.target === event.currentTarget) closeSettings(); }} onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); closeSettings(); } }}>
-          <section className={`settings-modal panel${settingsTab === 'admin-households' ? ' settings-modal-wide' : ''}`}>
-            <div className="panel-head">
-              <div>
-                <div className="kicker">Workspace Settings</div>
-                <h2 id="settings-title">Settings</h2>
-              </div>
-              <button type="button" className="soft-button" onClick={closeSettings}>
-                Close
-              </button>
-            </div>
-
-            <div className="entry-mode-toggle settings-tabs">
-              <button
-                type="button"
-                className={`soft-button${settingsTab === 'profile' ? ' active' : ''}`}
-                onClick={() => setSettingsTab('profile')}
-              >
-                Profile
-              </button>
-              <button type="button" className={`soft-button${settingsTab === 'budget' ? ' active' : ''}`} onClick={() => setSettingsTab('budget')}>Budget</button>
-              <button
-                type="button"
-                className={`soft-button${settingsTab === 'households' ? ' active' : ''}`}
-                onClick={() => setSettingsTab('households')}
-              >
-                Households
-              </button>
-              {isAdmin ? (
-                <>
-                  <button
-                    type="button"
-                    className={`soft-button${settingsTab === 'defaults' ? ' active' : ''}`}
-                    onClick={() => setSettingsTab('defaults')}
-                  >
-                    Defaults
-                  </button>
-                  <button
-                    type="button"
-                    className={`soft-button${settingsTab === 'users' ? ' active' : ''}`}
-                    onClick={() => setSettingsTab('users')}
-                  >
-                    Users
-                  </button>
-                  <button
-                    type="button"
-                    className={`soft-button${settingsTab === 'admin-households' ? ' active' : ''}`}
-                    onClick={() => setSettingsTab('admin-households')}
-                  >
-                    Admin Households
-                  </button>
-                </>
-              ) : null}
-            </div>
-
-            {settingsMessage.message ? (
-              <div className={`banner ${settingsMessage.type === 'error' ? 'error' : 'success'}`}>
-                {settingsMessage.message}
-              </div>
-            ) : null}
-
+      {settingsOpen && (
+        <SettingsWorkspace groups={settingsGroups} selectedId={settingsTab} onSelect={selectSettingsSection} onBack={closeSettings}
+          onFormFocus={(element) => rememberInitialField(settingsInitialFields.current, element)} busy={settingsBusy} message={settingsMessage}>
             {settingsTab === 'budget' ? (
               <div className="settings-section">
-                <div className="settings-tabs" role="tablist" aria-label="Budget settings"><button type="button" role="tab" aria-selected={budgetSettingsTab === 'general'} className={`soft-button${budgetSettingsTab === 'general' ? ' active' : ''}`} onClick={() => setBudgetSettingsTab('general')}>General</button><button type="button" role="tab" aria-selected={budgetSettingsTab === 'categories'} className={`soft-button${budgetSettingsTab === 'categories' ? ' active' : ''}`} onClick={() => setBudgetSettingsTab('categories')}>Categories</button></div>
-                {budgetSettingsTab === 'general' ? <>
-                <h3>Budget method</h3>
+                <SettingsCard title="Method">
                 <p className="budget-help">Choose how category balances behave month to month. Tracking shows each month independently. Envelope carries unspent category balances forward, following Actual Budget’s envelope model.</p>
                 <Field label="Budgeting method">
                   <select value={data.budgetPreferences?.mode || 'tracking'} disabled={budgetBankBusy} onChange={(event) => saveBudgetMode(event.target.value)}>
@@ -5100,15 +5149,30 @@ export default function App() {
                     <option value="envelope">Envelope budget</option>
                   </select>
                 </Field>
+                </SettingsCard>
+                <SettingsCard title="Display">
+                <div className="form-grid">
                 <Field label="Months displayed on desktop">
-                  <select value={budgetVisibleMonths} onChange={(event) => setBudgetVisibleMonths(Number(event.target.value))}>{Array.from({ length: 6 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select>
+                  <select value={budgetVisibleMonths} onChange={(event) => setBudgetVisibleMonths(Number(event.target.value))}>{BUDGET_MONTH_COUNTS.map((count) => <option key={count} value={count}>{count}</option>)}</select>
                 </Field>
                 <Field label="Opening month"><select value={budgetStartMode} onChange={(event) => setBudgetStartMode(event.target.value)}><option value="remember">Last selected month</option><option value="current">Current month</option></select></Field>
+                </div>
                 <p className="field-hint">Month count and opening month are saved on this device. Phones show one month at a time.</p>
                 <label className="budget-settings-check"><input type="checkbox" checked={showHiddenBudgetItems} onChange={(event) => setShowHiddenBudgetItems(event.target.checked)} /> Show hidden groups and categories</label>
                 <label className="budget-settings-check"><input type="checkbox" checked={budgetSummariesCollapsed} onChange={(event) => setBudgetSummariesCollapsed(event.target.checked)} /> Collapse month summaries</label>
                 <div className="form-actions"><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups([])}>Expand all groups</button><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups([...budgetGroupOrder, 'Expenses'])}>Collapse all groups</button></div>
-                </> : <div className="budget-category-settings"><h3>Categories</h3><p className="budget-help">Choose whether each category belongs under income or expenses. Transaction cash flow stays unchanged. When both types share a name, transactions use their cash-flow direction to choose between them.</p><form className="budget-category-settings-add" onSubmit={async (event) => { event.preventDefault(); if (await addBudgetPlannerCategory(settingsCategoryName, settingsCategoryType === 'income' ? 'Income' : 'Usual Expenses')) { setSettingsCategoryName(''); setSettingsNotice('success', 'Category added.'); } else setSettingsNotice('error', 'Could not add category. Check that the name is unique within its type.'); }}><input aria-label="New category name" placeholder="New category name" required value={settingsCategoryName} onChange={(event) => setSettingsCategoryName(event.target.value)} /><select aria-label="New category type" value={settingsCategoryType} onChange={(event) => setSettingsCategoryType(event.target.value)}><option value="expense">Expense</option><option value="income">Income</option></select><button type="submit" className="primary-button" disabled={settingsBusy}>Add category</button></form><div className="budget-category-settings-list">{categoryOptions.flatMap((name) => { const directions = [...new Set(data.budgets.filter((item) => item.category.trim().toLowerCase() === name.toLowerCase()).map((item) => item.direction).filter((type) => type === 'income' || type === 'expense'))]; return (directions.length ? directions : ['']).map((type) => <label key={`${name}|${type}`}><span>{name}{directions.length > 1 ? ` (${type})` : ''}</span><select aria-label={`Type for ${name}${type ? ` ${type}` : ''}`} value={type} disabled={settingsBusy} onChange={(event) => setCategoryType(name, event.target.value)}><option value="" disabled>Choose type</option><option value="income" disabled={directions.length > 1 && type !== 'income'}>Income</option><option value="expense" disabled={directions.length > 1 && type !== 'expense'}>Expense</option></select></label>); })}</div></div>}
+                </SettingsCard>
+              </div>
+            ) : null}
+
+            {settingsTab === 'categories' ? (
+              <div className="settings-section budget-category-settings">
+                <SettingsCard title="Add a category">
+                  <form className="budget-category-settings-add" onSubmit={async (event) => { event.preventDefault(); if (await addBudgetPlannerCategory(settingsCategoryName, settingsCategoryType === 'income' ? 'Income' : 'Usual Expenses')) { setSettingsCategoryName(''); setSettingsNotice('success', 'Category added.'); } else setSettingsNotice('error', 'Could not add category. Check that the name is unique within its type.'); }}><input aria-label="New category name" placeholder="New category name" required value={settingsCategoryName} onChange={(event) => setSettingsCategoryName(event.target.value)} /><select aria-label="New category type" value={settingsCategoryType} onChange={(event) => setSettingsCategoryType(event.target.value)}><option value="expense">Expense</option><option value="income">Income</option></select><button type="submit" className="primary-button" disabled={settingsBusy}>Add category</button></form>
+                </SettingsCard>
+                <SettingsCard title="Category types">
+                  <div className="budget-category-settings-list">{categoryOptions.flatMap((name) => { const directions = [...new Set(data.budgets.filter((item) => item.category.trim().toLowerCase() === name.toLowerCase()).map((item) => item.direction).filter((type) => type === 'income' || type === 'expense'))]; return (directions.length ? directions : ['']).map((type) => <label key={`${name}|${type}`}><span>{name}{directions.length > 1 ? ` (${type})` : ''}</span><select aria-label={`Type for ${name}${type ? ` ${type}` : ''}`} value={type} disabled={settingsBusy} onChange={(event) => setCategoryType(name, event.target.value)}><option value="" disabled>Choose type</option><option value="income" disabled={directions.length > 1 && type !== 'income'}>Income</option><option value="expense" disabled={directions.length > 1 && type !== 'expense'}>Expense</option></select></label>); })}</div>
+                </SettingsCard>
               </div>
             ) : null}
 
@@ -5124,7 +5188,7 @@ export default function App() {
                     <strong>{session.user.role}</strong>
                   </div>
                 </div>
-                <Field label="Appearance"><select value={theme} onChange={(event) => setTheme(event.target.value)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></Field>
+                <SettingsCard title="Personal details">
                 <form className="form-grid" onSubmit={saveProfileDetails}>
                   <Field label="First name">
                     <input
@@ -5174,8 +5238,31 @@ export default function App() {
                     </button>
                   </div>
                 </form>
+                </SettingsCard>
 
-                <form className="form-grid" onSubmit={changeOwnPassword}>
+              </div>
+            ) : null}
+
+            {settingsTab === 'preferences' ? (
+              <div className="settings-section">
+                <SettingsCard title="Theme">
+                <Field label="Appearance"><select value={theme} onChange={(event) => setTheme(event.target.value)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></Field>
+                </SettingsCard>
+                <SettingsCard title="Ask before">
+                {ROUTINE_WARNINGS.map(({ id, label }) => (
+                  <label className="settings-check-row" key={id}>
+                    <span>{label}</span>
+                    <input type="checkbox" checked={warnings[id] !== false} onChange={(event) => setWarningEnabled(id, event.target.checked)} />
+                  </label>
+                ))}
+                <p className="field-hint">These choices apply to this browser. Undo is available after either action.</p>
+                </SettingsCard>
+              </div>
+            ) : null}
+
+            {settingsTab === 'security' ? (
+              <SettingsCard title="Change password">
+                <form className="form-grid settings-aligned-fields" onSubmit={changeOwnPassword}>
                   <Field label="Current password">
                     <input
                       type="password"
@@ -5209,7 +5296,7 @@ export default function App() {
                     </button>
                   </div>
                 </form>
-              </div>
+              </SettingsCard>
             ) : null}
 
             {settingsTab === 'households' ? (
@@ -5225,34 +5312,7 @@ export default function App() {
                   </div>
                 </div>
 
-                {data.activeHousehold ? (
-                  <div className="form-actions">
-                    <button
-                      type="button"
-                      className="soft-button"
-                      onClick={() => leaveHousehold(data.activeHousehold)}
-                      disabled={settingsBusy}
-                    >
-                      Leave household
-                    </button>
-                    {canManageActiveHousehold ? (
-                      <button
-                        type="button"
-                        className="soft-button danger-button"
-                        onClick={() => openArchiveHouseholdConfirm(data.activeHousehold)}
-                        disabled={settingsBusy}
-                      >
-                        Delete household
-                      </button>
-                    ) : null}
-                    {isAdmin ? (
-                      <button type="button" className="soft-button" onClick={() => setSettingsTab('admin-households')}>
-                        Open admin household view
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-
+                <SettingsCard title="Your households">
                 <form className="form-grid" onSubmit={createHouseholdFromSettings}>
                   <Field label="Create household">
                     <input
@@ -5270,25 +5330,25 @@ export default function App() {
 
                 {data.households.length ? (
                   <div className="table-wrap">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Household</th>
-                          <th>Your role</th>
-                          <th>Access</th>
-                          <th>Actions</th>
+                    <table className="data-table settings-data-table" role="table" aria-label="Your households">
+                      <thead role="rowgroup">
+                        <tr role="row">
+                          <th scope="col">Household</th>
+                          <th scope="col">Your role</th>
+                          <th scope="col">Access</th>
+                          <th scope="col">Actions</th>
                         </tr>
                       </thead>
-                      <tbody>
+                      <tbody role="rowgroup">
                         {data.households.map((household) => (
-                          <tr key={household.id}>
-                            <td>
+                          <tr role="row" key={household.id}>
+                            <td role="cell" data-label="Household">
                               <div className="table-primary">{household.name}</div>
                               {data.activeHousehold?.id === household.id ? <div className="table-secondary">Current</div> : null}
                             </td>
-                            <td>{household.role}</td>
-                            <td>{household.canEdit ? 'Edit' : 'View only'}</td>
-                            <td>
+                            <td role="cell" data-label="Your role">{household.role}</td>
+                            <td role="cell" data-label="Access">{household.canEdit ? 'Edit' : 'View only'}</td>
+                            <td role="cell" data-label="Actions">
                               <div className="settings-user-actions">
                                 {data.activeHousehold?.id === household.id ? (
                                   <span className="table-secondary">Selected</span>
@@ -5308,9 +5368,10 @@ export default function App() {
                     </table>
                   </div>
                 ) : null}
+                </SettingsCard>
 
                 {data.activeHousehold ? (
-                  <>
+                  <SettingsCard title="Members and invitations">
                     {(canManageActiveHousehold || isAdmin) ? (
                       <form className="form-grid" onSubmit={renameActiveHousehold}>
                         <Field label="Rename active household">
@@ -5395,25 +5456,25 @@ export default function App() {
                     ) : null}
 
                     <div className="table-wrap">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Member</th>
-                            <th>App role</th>
-                            <th>Household role</th>
-                            <th>Status</th>
-                            <th>Actions</th>
+                      <table className="data-table settings-data-table" role="table" aria-label="Household members">
+                        <thead role="rowgroup">
+                          <tr role="row">
+                            <th scope="col">Member</th>
+                            <th scope="col">App role</th>
+                            <th scope="col">Household role</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">Actions</th>
                           </tr>
                         </thead>
-                        <tbody>
+                        <tbody role="rowgroup">
                           {householdMembers.map((member) => (
-                            <tr key={member.id}>
-                              <td>
+                            <tr role="row" key={member.id}>
+                              <td role="cell" data-label="Member">
                                 <div className="table-primary">{member.username}</div>
                                 {member.userId === session.user.id ? <div className="table-secondary">You</div> : null}
                               </td>
-                              <td>{member.appRole}</td>
-                              <td>
+                              <td role="cell" data-label="App role">{member.appRole}</td>
+                              <td role="cell" data-label="Household role">
                                 {(canManageActiveHousehold || isAdmin) ? (
                                   <select
                                     value={member.role}
@@ -5427,8 +5488,8 @@ export default function App() {
                                   member.role
                                 )}
                               </td>
-                              <td>{member.disabled ? 'Disabled' : 'Active'}</td>
-                              <td>
+                              <td role="cell" data-label="Status">{member.disabled ? 'Disabled' : 'Active'}</td>
+                              <td role="cell" data-label="Actions">
                                 {(canManageActiveHousehold || isAdmin) ? (
                                   <button type="button" className="link-button danger" onClick={() => removeMember(member)}>
                                     Remove
@@ -5447,22 +5508,22 @@ export default function App() {
                     </div>
 
                     <div className="table-wrap">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Pending invites</th>
-                            <th>Role</th>
-                            <th>Created by</th>
-                            <th>Expires</th>
+                      <table className="data-table settings-data-table" role="table" aria-label="Pending invites">
+                        <thead role="rowgroup">
+                          <tr role="row">
+                            <th scope="col">Pending invites</th>
+                            <th scope="col">Role</th>
+                            <th scope="col">Created by</th>
+                            <th scope="col">Expires</th>
                           </tr>
                         </thead>
-                        <tbody>
+                        <tbody role="rowgroup">
                           {householdInvites.map((invite) => (
-                            <tr key={invite.id}>
-                              <td>Invite #{invite.id}</td>
-                              <td>{invite.role}</td>
-                              <td>{invite.createdByUsername || 'Unknown'}</td>
-                              <td>{formatDateLabel(invite.expiresAt.slice(0, 10))}</td>
+                            <tr role="row" key={invite.id}>
+                              <td role="cell" data-label="Pending invites">Invite #{invite.id}</td>
+                              <td role="cell" data-label="Role">{invite.role}</td>
+                              <td role="cell" data-label="Created by">{invite.createdByUsername || 'Unknown'}</td>
+                              <td role="cell" data-label="Expires">{formatDateLabel(invite.expiresAt.slice(0, 10))}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -5471,14 +5532,56 @@ export default function App() {
                         <div className="empty-state">No pending invites.</div>
                       ) : null}
                     </div>
-                  </>
+                  </SettingsCard>
                 ) : null}
+                {data.activeHousehold ? (
+                  <SettingsCard title="Household actions">
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="soft-button"
+                      onClick={() => leaveHousehold(data.activeHousehold)}
+                      disabled={settingsBusy}
+                    >
+                      Leave household
+                    </button>
+                    {canManageActiveHousehold ? (
+                      <button
+                        type="button"
+                        className="soft-button danger-button"
+                        onClick={() => openArchiveHouseholdConfirm(data.activeHousehold)}
+                        disabled={settingsBusy}
+                      >
+                        Delete household
+                      </button>
+                    ) : null}
+                    {isAdmin ? (
+                      <button type="button" className="soft-button" onClick={() => selectSettingsSection('admin-households')}>
+                        Open admin household view
+                      </button>
+                    ) : null}
+                  </div>
+                  </SettingsCard>
+                ) : null}
+
               </div>
             ) : null}
 
             {settingsTab === 'admin-households' && isAdmin ? (
               <div className="settings-section">
+              <SettingsCard title="Directory">
                 <div className="form-grid">
+                  <Field label="Sort households" className="settings-directory-sort">
+                    <select value={`${adminHouseholdSort.key}:${adminHouseholdSort.direction}`} onChange={(event) => {
+                      const [key, direction] = event.target.value.split(':');
+                      setAdminHouseholdSort({ key, direction });
+                    }}>
+                      <option value="name:asc">Name A–Z</option><option value="name:desc">Name Z–A</option>
+                      <option value="ownerUsername:asc">Owner A–Z</option><option value="ownerUsername:desc">Owner Z–A</option>
+                      <option value="createdAt:desc">Newest created first</option><option value="createdAt:asc">Oldest created first</option>
+                      <option value="lastActivityAt:desc">Recently used first</option><option value="lastActivityAt:asc">Least recently used first</option>
+                    </select>
+                  </Field>
                   <Field label="Search households">
                     <input
                       value={adminHouseholdSearch}
@@ -5489,38 +5592,38 @@ export default function App() {
                 </div>
 
                 <div className="table-wrap">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th><button type="button" className="link-button" onClick={() => setAdminHouseholdSortKey('name')}>Household</button></th>
-                        <th><button type="button" className="link-button" onClick={() => setAdminHouseholdSortKey('ownerUsername')}>Owner</button></th>
-                        <th>Status</th>
-                        <th><button type="button" className="link-button" onClick={() => setAdminHouseholdSortKey('createdAt')}>Created</button></th>
-                        <th><button type="button" className="link-button" onClick={() => setAdminHouseholdSortKey('lastActivityAt')}>Last Used</button></th>
-                        <th>Members</th>
-                        <th>Accounts</th>
-                        <th>Transactions</th>
-                        <th>Actions</th>
+                  <table className="data-table settings-data-table" role="table" aria-label="Household directory">
+                    <thead role="rowgroup">
+                      <tr role="row">
+                        <th scope="col"><button type="button" className="link-button" onClick={() => setAdminHouseholdSortKey('name')}>Household</button></th>
+                        <th scope="col"><button type="button" className="link-button" onClick={() => setAdminHouseholdSortKey('ownerUsername')}>Owner</button></th>
+                        <th scope="col">Status</th>
+                        <th scope="col"><button type="button" className="link-button" onClick={() => setAdminHouseholdSortKey('createdAt')}>Created</button></th>
+                        <th scope="col"><button type="button" className="link-button" onClick={() => setAdminHouseholdSortKey('lastActivityAt')}>Last Used</button></th>
+                        <th scope="col">Members</th>
+                        <th scope="col">Accounts</th>
+                        <th scope="col">Transactions</th>
+                        <th scope="col">Actions</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody role="rowgroup">
                       {filteredAdminHouseholds.map((household) => (
-                        <tr key={household.id}>
-                          <td>
+                        <tr role="row" key={household.id}>
+                          <td role="cell" data-label="Household">
                             <div className="table-primary">{household.name}</div>
                             {adminSelectedHouseholdId === household.id ? <div className="table-secondary">Selected</div> : null}
                           </td>
-                          <td>
+                          <td role="cell" data-label="Owner">
                             <div className="table-primary">{household.ownerUsername || 'Unknown'}</div>
                             <div className="table-secondary">{[household.ownerFirstName, household.ownerLastName].filter(Boolean).join(' ') || 'No profile name'}</div>
                           </td>
-                          <td><span className={`pill ${household.status === 'archived' ? 'muted' : household.status === 'abandoned' ? 'warning' : 'success'}`}>{household.status}</span></td>
-                          <td>{formatDateLabel(household.createdAt.slice(0, 10))}</td>
-                          <td>{formatDateLabel((household.lastActivityAt || household.updatedAt || household.createdAt).slice(0, 10))}</td>
-                          <td>{household.memberCount}</td>
-                          <td>{household.accountCount}</td>
-                          <td>{household.transactionCount}</td>
-                          <td>
+                          <td role="cell" data-label="Status"><span className={`pill ${household.status === 'archived' ? 'muted' : household.status === 'abandoned' ? 'warning' : 'success'}`}>{household.status}</span></td>
+                          <td role="cell" data-label="Created">{formatDateLabel(household.createdAt.slice(0, 10))}</td>
+                          <td role="cell" data-label="Last used">{formatDateLabel((household.lastActivityAt || household.updatedAt || household.createdAt).slice(0, 10))}</td>
+                          <td role="cell" data-label="Members">{household.memberCount}</td>
+                          <td role="cell" data-label="Accounts">{household.accountCount}</td>
+                          <td role="cell" data-label="Transactions">{household.transactionCount}</td>
+                          <td role="cell" data-label="Actions">
                             <div className="settings-user-actions">
                               <button
                                 type="button"
@@ -5529,6 +5632,7 @@ export default function App() {
                                   setAdminSelectedHouseholdId(household.id);
                                   setHouseholdRenameDraft(household.name);
                                   await refreshActiveHouseholdMembers(household.id);
+                                  document.getElementById('admin-household-editor')?.scrollIntoView({ block: 'start' });
                                 }}
                               >
                                 Edit
@@ -5567,8 +5671,9 @@ export default function App() {
                   ) : null}
                 </div>
 
+                </SettingsCard>
                 {adminSelectedHousehold ? (
-                  <>
+                  <SettingsCard title={`Manage ${adminSelectedHousehold.name}`} id="admin-household-editor">
                     <div className="mini-metric-grid">
                       <div className="mini-metric">
                         <span>Editing household</span>
@@ -5671,22 +5776,22 @@ export default function App() {
                     ) : null}
 
                     <div className="table-wrap">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Member</th>
-                            <th>Name</th>
-                            <th>Role</th>
-                            <th>Phone</th>
-                            <th>Actions</th>
+                      <table className="data-table settings-data-table" role="table" aria-label="Household members">
+                        <thead role="rowgroup">
+                          <tr role="row">
+                            <th scope="col">Member</th>
+                            <th scope="col">Name</th>
+                            <th scope="col">Role</th>
+                            <th scope="col">Phone</th>
+                            <th scope="col">Actions</th>
                           </tr>
                         </thead>
-                        <tbody>
+                        <tbody role="rowgroup">
                           {householdMembers.map((member) => (
-                            <tr key={member.id}>
-                              <td>{member.username}</td>
-                              <td>{[member.firstName, member.lastName].filter(Boolean).join(' ') || 'No profile name'}</td>
-                              <td>
+                            <tr role="row" key={member.id}>
+                              <td role="cell" data-label="Member">{member.username}</td>
+                              <td role="cell" data-label="Name">{[member.firstName, member.lastName].filter(Boolean).join(' ') || 'No profile name'}</td>
+                              <td role="cell" data-label="Role">
                                 {adminSelectedHousehold.status === 'archived' ? member.role : (
                                   <select value={member.role} onChange={(event) => updateMemberRole(member.id, event.target.value)}>
                                     {HOUSEHOLD_ROLES.map((role) => (
@@ -5695,8 +5800,8 @@ export default function App() {
                                   </select>
                                 )}
                               </td>
-                              <td>{member.phone || '—'}</td>
-                              <td>
+                              <td role="cell" data-label="Phone">{member.phone || '—'}</td>
+                              <td role="cell" data-label="Actions">
                                 {adminSelectedHousehold.status === 'archived' ? '—' : (
                                   <button type="button" className="link-button danger" onClick={() => removeMember(member)}>
                                     Remove
@@ -5708,17 +5813,14 @@ export default function App() {
                         </tbody>
                       </table>
                     </div>
-                  </>
+                  </SettingsCard>
                 ) : null}
               </div>
             ) : null}
 
             {settingsTab === 'defaults' && isAdmin ? (
               <form className="settings-section" onSubmit={saveAdminSettings}>
-                <div className="inline-note">
-                  These defaults are used for new cash accounts and category suggestions.
-                </div>
-                <div className="form-grid">
+                <div className="form-grid settings-aligned-fields">
                   <Field label="Default cash warning">
                     <input
                       type="number"
@@ -5730,7 +5832,7 @@ export default function App() {
                   </Field>
                   <Field label="Cash account types" hint="Comma-separated.">
                     <textarea
-                      rows="3"
+                      rows="4"
                       value={adminSettingsDraft.cashAccountTypes}
                       onChange={(event) => setAdminSettingsDraft((current) => ({ ...current, cashAccountTypes: event.target.value }))}
                     />
@@ -5760,6 +5862,8 @@ export default function App() {
 
             {settingsTab === 'users' && isAdmin ? (
               <div className="settings-section">
+                <details className="settings-card panel" open={editingUserId ? true : undefined}>
+                  <summary>{editingUserId ? 'Edit user' : 'Add user'}</summary>
                 <form className="form-grid user-admin-form" onSubmit={saveSettingsUser}>
                   <Field label="Username">
                     <input
@@ -5807,31 +5911,33 @@ export default function App() {
                     ) : null}
                   </div>
                 </form>
+                </details>
 
+                <SettingsCard title="User accounts">
                 <div className="table-wrap">
-                  <table className="data-table settings-users-table">
-                    <thead>
-                      <tr>
-                        <th>Username</th>
-                        <th>Role</th>
-                        <th>Status</th>
-                        <th>Actions</th>
+                  <table className="data-table settings-data-table" role="table" aria-label="User accounts">
+                    <thead role="rowgroup">
+                      <tr role="row">
+                        <th scope="col">Username</th>
+                        <th scope="col">Role</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Actions</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody role="rowgroup">
                       {[...settingsUsers].sort((left, right) => left.username.localeCompare(right.username)).map((user) => (
-                        <tr key={user.id}>
-                          <td>
+                        <tr role="row" key={user.id}>
+                          <td role="cell" data-label="Username">
                             <div className="table-primary">{user.username}</div>
                             {user.id === session.user.id ? <div className="table-secondary">Current user</div> : null}
                           </td>
-                          <td>{user.role}</td>
-                          <td>
+                          <td role="cell" data-label="Role">{user.role}</td>
+                          <td role="cell" data-label="Status">
                             <span className={user.disabled ? 'pill muted' : 'pill success'}>
                               {user.disabled ? 'Disabled' : 'Active'}
                             </span>
                           </td>
-                          <td>
+                          <td role="cell" data-label="Actions">
                             <div className="settings-user-actions">
                               <button type="button" className="soft-button" onClick={() => editSettingsUser(user)}>
                                 Edit
@@ -5881,19 +5987,22 @@ export default function App() {
                     <div className="empty-state">No users loaded yet.</div>
                   ) : null}
                 </div>
+                </SettingsCard>
               </div>
             ) : null}
-          </section>
-        </div>
-      ) : null}
+        </SettingsWorkspace>
+      )}
+      <AppFooter />
+      </main>
+      {creditForecastDetail && <CreditForecastDetails entry={creditForecastDetail} onClose={() => setCreditForecastDetail(null)} onEditAccount={(account) => { setCreditForecastDetail(null); if (account) editAccount(account); }} onEditEntry={(item) => { setCreditForecastDetail(null); editTransaction(item); setInlineTransactionKey(null); setTransactionDialogOpen(true); }} />}
 
       {archiveConfirm.open ? (
-        <div className="modal-backdrop modal-backdrop-nested" role="dialog" aria-modal="true" aria-labelledby="archive-household-title" onClick={(event) => { if (event.target === event.currentTarget && !settingsBusy) setArchiveConfirm({ open: false, checked: false, householdId: null, householdName: '' }); }} onKeyDown={(event) => { if (event.key === 'Escape' && !settingsBusy) { event.preventDefault(); event.stopPropagation(); setArchiveConfirm({ open: false, checked: false, householdId: null, householdName: '' }); } }}>
+        <TransactionDialog label={`Delete ${archiveConfirm.householdName}`} busy={settingsBusy} guardEdits={false}
+          onClose={() => setArchiveConfirm({ open: false, checked: false, householdId: null, householdName: '' })}>
           <section className="confirm-modal panel">
             <div className="panel-head">
               <div>
-                <div className="kicker">Household Deletion</div>
-                <h2 id="archive-household-title">Delete {archiveConfirm.householdName}</h2>
+                <h2>Delete {archiveConfirm.householdName}</h2>
               </div>
               <button
                 type="button"
@@ -5935,7 +6044,7 @@ export default function App() {
               </button>
             </div>
           </section>
-        </div>
+        </TransactionDialog>
       ) : null}
 
 

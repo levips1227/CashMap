@@ -176,9 +176,25 @@ export function resolvePlaidItem(db, householdId, connectionId, itemId, action, 
       if (action === 'unpost') state.transactions = state.transactions.filter((entry) => entry.householdId !== householdId || entry.id !== transactionId);
       return { itemId: item.id, transactionId };
     }
-    if (item && item.workflow === 'ignored' && action === 'restore') { item.workflow = item.ignoredWorkflow || (item.matchedTransactionId ? 'changed' : 'review'); delete item.ignoredWorkflow; item.updatedAt = now(); return { itemId: item.id }; }
+    if (action === 'restore') {
+      if (!item || item.workflow !== 'ignored' || (input.expectedUpdatedAt && item.updatedAt !== input.expectedUpdatedAt)) {
+        throw new PlaidReviewError('This bank item changed after it was ignored. Check its current status in Review.');
+      }
+      item.workflow = item.ignoredWorkflow || (item.matchedTransactionId ? 'changed' : 'review');
+      delete item.ignoredWorkflow;
+      item.updatedAt = now();
+      return { itemId: item.id };
+    }
     if (!item || !['review', 'changed', 'removed-linked'].includes(item.workflow)) throw new PlaidReviewError('This Plaid item is no longer awaiting review.');
-    if (action === 'ignore') { item.ignoredWorkflow = item.workflow; item.workflow = 'ignored'; item.updatedAt = now(); return { itemId: item.id }; }
+    if (action === 'ignore') {
+      if (input.onlyUnlinked && (item.workflow !== 'review' || item.matchedTransactionId)) {
+        throw new PlaidReviewError('This bank item has changed or is now linked. Review it again before ignoring.');
+      }
+      item.ignoredWorkflow = item.workflow;
+      item.workflow = 'ignored';
+      item.updatedAt = now();
+      return { itemId: item.id, updatedAt: item.updatedAt };
+    }
     if (item.workflow === 'removed-linked') throw new PlaidReviewError('This bank item was removed. Keep the ledger entry or edit it separately.');
     const accountId = Number(connection.mappings?.[item.externalAccountId] || 0);
     const account = state.accounts.find((record) => record.householdId === householdId && record.id === accountId);

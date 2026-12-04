@@ -14,6 +14,19 @@ function withDb(fn) {
 const raw = (id, extra={}) => ({ transaction_id:id, account_id:'bank', date:'2026-02-01', amount:50, name:'Bank name', ...extra });
 const sync = (db, data, old='', next='next') => applyPlaidUpdates(db, 1, 1, old, { added:data, modified:[], removed:[], cursor:next });
 
+test('undo restores the same ignore and a skipped confirmation cannot ignore a linked item', () => withDb(db => {
+  sync(db, [raw('item')]);
+  const ignored = resolvePlaidItem(db, 1, 1, 1, 'ignore', { onlyUnlinked: true });
+  assert.ok(ignored.updatedAt);
+  assert.throws(() => resolvePlaidItem(db, 1, 1, 1, 'restore', { expectedUpdatedAt: 'stale' }), /changed after it was ignored/);
+  assert.equal(db.state.plaidImportItems[0].workflow, 'ignored');
+  resolvePlaidItem(db, 1, 1, 1, 'restore', { expectedUpdatedAt: ignored.updatedAt });
+  resolvePlaidItem(db, 1, 1, 1, 'match', { transactionId: 1 });
+  db.state.plaidImportItems[0].workflow = 'changed';
+  assert.throws(() => resolvePlaidItem(db, 1, 1, 1, 'ignore', { onlyUnlinked: true }), /now linked/);
+  assert.equal(db.state.plaidImportItems[0].matchedTransactionId, 1);
+}));
+
 test('unmatch retains the existing ledger transaction and returns the bank item to review', () => withDb(db => {
   sync(db, [raw('match')]);
   resolvePlaidItem(db, 1, 1, 1, 'match', { transactionId:1 });

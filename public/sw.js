@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cashmap-v3';
+const CACHE_NAME = 'cashmap-v4';
 const APP_SHELL = [
   '/',
   '/index.html',

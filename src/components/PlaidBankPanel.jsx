@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { budgetApi } from '../api';
+import { useActionFeedback } from './useActionFeedback';
 
 let linkScriptPromise;
 function loadPlaidLink() {
@@ -11,6 +12,7 @@ function loadPlaidLink() {
   return linkScriptPromise;
 }
 export default function PlaidBankPanel({ householdId, accounts, selectedAccount, onCreateAccount, plaidState, connectRequest, onConnectHandled, onLedgerChange, onPlaidChange }) {
+  const { confirm } = useActionFeedback();
   const [state, setState] = useState(null); const [busy, setBusy] = useState(false); const [message, setMessage] = useState('');
   const resumed = useRef(false);
   const refresh = useCallback(async () => { const result = await budgetApi.getPlaid(); setState(result); onPlaidChange(result); return result; }, [onPlaidChange]);
@@ -65,6 +67,6 @@ export default function PlaidBankPanel({ householdId, accounts, selectedAccount,
     {(state?.connections || []).map((connection) => <div className="bank-connection" key={connection.id}><div className="bank-connection-head"><strong>{connection.name}</strong><span>{connection.disconnected ? 'Disconnected' : connection.lastSyncedAt ? `Checked Plaid ${connection.lastSyncedAt.slice(0, 10)}` : 'Not synced yet'}</span></div>
       {(connection.accounts || []).map((remote) => <div className="bank-account-map" key={remote.id}><span>{remote.name}{remote.mask ? ` · ${remote.mask}` : ''} ({remote.type})</span><div className="bank-map-actions"><select aria-label={`CashMap account for ${remote.name}`} value={connection.mappings?.[remote.id] || ''} disabled={busy || connection.disconnected} onChange={(event) => run(() => budgetApi.savePlaidMappings(connection.id, { ...connection.mappings, [remote.id]:event.target.value }))}><option value="">Choose account</option>{accounts.filter((account) => remote.type === 'credit' ? account.trackingType === 'credit' : (account.trackingType || 'cash') === 'cash').map((account) => <option value={account.id} key={account.id}>{account.name}</option>)}</select>{!connection.mappings?.[remote.id] && !connection.disconnected && <button type="button" className="soft-button" disabled={busy} onClick={() => onCreateAccount(connection, remote)}>Add account</button>}</div></div>)}
       {connection.lastAutoSyncError && <p className="banner error" role="alert">{connection.lastAutoSyncError}</p>}
-      {!connection.disconnected && <div className="form-actions"><button type="button" className="soft-button" disabled={busy} onClick={() => run(() => budgetApi.refreshPlaidAccounts(connection.id))}>Update account list</button><button type="button" className="soft-button" disabled={busy || !Object.values(connection.mappings || {}).some(Boolean)} onClick={() => run(() => budgetApi.syncPlaid(connection.id), true)}>Get transactions</button><button type="button" className="soft-button danger-button" disabled={busy} onClick={() => { if (window.confirm('Disconnect this Plaid connection? Existing ledger entries will be preserved.')) run(() => budgetApi.disconnectPlaid(connection.id)); }}>Disconnect</button></div>}</div>)}
+      {!connection.disconnected && <div className="form-actions"><button type="button" className="soft-button" disabled={busy} onClick={() => run(() => budgetApi.refreshPlaidAccounts(connection.id))}>Update account list</button><button type="button" className="soft-button" disabled={busy || !Object.values(connection.mappings || {}).some(Boolean)} onClick={() => run(() => budgetApi.syncPlaid(connection.id), true)}>Get transactions</button><button type="button" className="soft-button danger-button" disabled={busy} onClick={async () => { if (await confirm({ title: 'Disconnect this Plaid connection?', message: 'This connection will stop importing activity. Existing ledger entries will be kept.', confirmLabel: 'Disconnect', danger: true })) run(() => budgetApi.disconnectPlaid(connection.id)); }}>Disconnect</button></div>}</div>)}
   </section>;
 }

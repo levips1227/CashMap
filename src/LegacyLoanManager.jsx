@@ -1,5 +1,6 @@
 ﻿/* eslint-disable */
 import React from 'react';
+import { useActionFeedback } from './components/useActionFeedback';
 import LoanReportsDashboard from './LoanReportsDashboard';
 import { formatLoanDate } from './loanReports';
 import {
@@ -545,6 +546,7 @@ if (import.meta.env.DEV && typeof window !== 'undefined') runSelfTests();
 // UI Component
 // =============================
 export default function LoanManagerMock() {
+  const { confirm } = useActionFeedback();
   const fmt = formatLoanDate;
   const money = (n) => (n ?? 0).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
 
@@ -1052,7 +1054,7 @@ export default function LoanManagerMock() {
     if (user.role === 'Admin' && !hasAnotherActiveAdmin(users, user.id)) {
       setUserFormError('Cannot delete the last admin.'); return;
     }
-    if (!window.confirm(`Delete user "${user.username}"? This cannot be undone.`)) return;
+    if (!await confirm({ title: `Delete user "${user.username}"?`, message: "This permanently deletes the user account.", confirmLabel: "Delete user", danger: true })) return;
     try {
       await apiRequest(`/api/users/${user.id}`, { method: 'DELETE' });
       await refreshUsers();
@@ -1115,8 +1117,8 @@ export default function LoanManagerMock() {
     setSelectedId(newId);
     setLoanMenuId(null);
   }
-  function deleteLoan(loan) {
-    if (!window.confirm(`Delete loan "${loan.BorrowerName}" (${loan.LoanID})? This removes its payments and draws.`)) return;
+  async function deleteLoan(loan) {
+    if (!await confirm({ title: `Delete loan "${loan.BorrowerName}" (${loan.LoanID})?`, message: "This removes the loan and its payments and draws.", confirmLabel: "Delete loan", danger: true })) return;
     setLoans((prev) => prev.filter((l) => l.id !== loan.id));
     setPayments((prev) => prev.filter((p) => p.LoanRef !== loan.id));
     setDraws((prev) => prev.filter((d) => d.LoanRef !== loan.id));
@@ -1390,8 +1392,8 @@ export default function LoanManagerMock() {
     setEditId(null);
   }
 
-  function deletePayment(p) {
-    if (!confirm('Delete this payment?')) return;
+  async function deletePayment(p) {
+    if (!await confirm({ title: 'Delete this payment?', message: 'The payment will be removed from the loan history.', confirmLabel: 'Delete payment', danger: true })) return;
     setPayments((prev) => {
       const filtered = prev.filter((row) => row.id !== p.id);
       const loan = loans.find((l) => l.id === p.LoanRef);
@@ -1788,7 +1790,7 @@ export default function LoanManagerMock() {
 
       {/* Settings overlay */}
       {settingsOpen && (
-        <div className="fixed inset-0 z-20 bg-gray-500/20 flex items-center justify-center" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={(event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || window.confirm('Discard the password changes?'))) setSettingsOpen(false); }}>
+        <div className="fixed inset-0 z-20 bg-gray-500/20 flex items-center justify-center" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={async (event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || await confirm({ title: 'Discard the password changes?', message: 'Your unsaved changes will be lost.', confirmLabel: 'Discard' }))) setSettingsOpen(false); }}>
           <div className="w-[460px] max-w-[92vw] rounded-2xl bg-white shadow-xl border p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="font-semibold">User Settings</div>
@@ -1829,7 +1831,7 @@ export default function LoanManagerMock() {
 
       {/* New Loan modal */}
       {nlOpen && (
-        <div className="fixed inset-0 z-30 bg-black/40 flex items-center justify-center px-3 py-6" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={(event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || window.confirm('Discard the new loan?'))) toggleNewLoan(); }}>
+        <div className="fixed inset-0 z-30 bg-black/40 flex items-center justify-center px-3 py-6" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={async (event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || await confirm({ title: 'Discard the new loan?', message: 'Your unsaved changes will be lost.', confirmLabel: 'Discard' }))) toggleNewLoan(); }}>
           <div className="w-[980px] max-w-[96vw] max-h-[90vh] overflow-y-auto rounded-2xl bg-white shadow-2xl border">
             <div className="px-4 py-3 border-b flex items-center justify-between sticky top-0 bg-white/95 backdrop-blur">
               <div className="font-semibold text-lg">New Loan</div>
@@ -1942,7 +1944,7 @@ export default function LoanManagerMock() {
 
       {/* Create Payment modal */}
       {paymentModalOpen && (
-        <div className="fixed inset-0 z-30 bg-black/40 flex items-center justify-center px-3 py-6" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={(event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || window.confirm('Discard the payment?'))) setPaymentModalOpen(false); }}>
+        <div className="fixed inset-0 z-30 bg-black/40 flex items-center justify-center px-3 py-6" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={async (event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || await confirm({ title: 'Discard the payment?', message: 'Your unsaved changes will be lost.', confirmLabel: 'Discard' }))) setPaymentModalOpen(false); }}>
           <div className="w-[880px] max-w-[96vw] rounded-2xl bg-white shadow-2xl border">
             <div className="px-4 py-3 flex items-center justify-between bg-white rounded-t-2xl border-b">
               <div className="font-semibold text-lg">Post Payment</div>
@@ -1989,7 +1991,7 @@ export default function LoanManagerMock() {
 
       {/* Admin overlay (editable & savable) */}
       {adminOpen && isAdmin && (
-        <div className="fixed inset-0 z-20 bg-gray-500/20 flex items-center justify-center" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={(event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || window.confirm('Discard unsaved admin changes?'))) setAdminOpen(false); }}>
+        <div className="fixed inset-0 z-20 bg-gray-500/20 flex items-center justify-center" onChangeCapture={(event) => { event.currentTarget.dataset.dirty = 'true'; }} onClick={async (event) => { if (event.target === event.currentTarget && (!event.currentTarget.dataset.dirty || await confirm({ title: 'Discard unsaved admin changes?', message: 'Your unsaved changes will be lost.', confirmLabel: 'Discard' }))) setAdminOpen(false); }}>
           <div className="w-[920px] max-w-[95vw] rounded-2xl bg-white shadow-xl border p-4 space-y-4">
             <div className="flex items-center justify-between mb-1">
               <div className="font-semibold">Admin</div>

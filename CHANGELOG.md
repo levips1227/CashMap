@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.11.0
+
+- Add a responsive workspace shell with desktop and phone navigation, shared themes and buttons, a compact forecast, and card layouts for transactions.
+- Fit up to three months in the desktop budget and show all four category amounts in one row on phones.
+- Add Ledger search by transaction name, account, category, memo, date, amount, direction, or status within the current filters.
+- Move Settings into a dedicated workspace view with personal, workspace, and administrative sections. Put quick appearance controls in the profile menu and preserve existing access rules.
+- Add confirmation preferences and timed Undo for standalone ledger deletions and bank ignores. Keep confirmation required for operations with linked records or other downstream effects.
+
 ## 1.10.6
 
 - Review Plaid recurring streams by account, inspect matching imported activity, create prefilled rules, and ignore or restore suggestions.

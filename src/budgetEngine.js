@@ -762,7 +762,7 @@ export function getBudgetEndingBalance({ budgets, transactions, category, direct
 }
 
 export function describeRecurringRule(rule, accountMap) {
-  const everyText = `Every ${rule.frequencyInterval} ${rule.frequencyUnit}${rule.frequencyInterval === 1 ? '' : 's'}`;
+  const everyText = rule.frequencyInterval === 1 ? `Every ${rule.frequencyUnit}` : `Every ${rule.frequencyInterval} ${rule.frequencyUnit}s`;
   const parts = [everyText];
 
   if (rule.frequencyUnit === 'week' && Number.isInteger(rule.weekday)) {
@@ -778,8 +778,6 @@ export function describeRecurringRule(rule, accountMap) {
     parts.push(`for ${rule.maxOccurrences} payments`);
   } else if (rule.endsOn) {
     parts.push(`through ${formatDateLabel(rule.endsOn)}`);
-  } else {
-    parts.push('until you stop it');
   }
 
   if (rule.direction === 'transfer') {

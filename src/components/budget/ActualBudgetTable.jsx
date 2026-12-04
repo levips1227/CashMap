@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { formatCurrency, getBudgetCarryover } from '../../budgetEngine';
+import { useActionFeedback } from '../useActionFeedback';
 
 function findSummary(insights, row) {
   return insights.summaries.find((item) => item.direction === row.direction && item.category.trim().toLowerCase() === row.category.trim().toLowerCase());
@@ -24,6 +25,7 @@ function MonthCells({ row, spec, budgets, transactions, mode, onSave, onAction, 
 }
 
 function ActivityDialog({ activity, transactions, accounts, categories, budgets, onClose, onSaveTransaction }) {
+  const { confirm } = useActionFeedback();
   const ref = useRef(null);
   const [editing, setEditing] = useState(null);
   const [draft, setDraft] = useState(null);
@@ -35,7 +37,10 @@ function ActivityDialog({ activity, transactions, accounts, categories, budgets,
   const entries = transactions.filter((entry) => (!ambiguous || entry.direction === activity.row.direction) && entry.date.startsWith(activity.month) && ['income', 'expense'].includes(entry.direction) && String(entry.category || 'Uncategorized').trim().toLowerCase() === activity.row.category.trim().toLowerCase() && (activity.status === 'cleared' ? entry.status === 'cleared' : entry.status !== 'cleared'));
   const beginEdit = (entry) => { setEditing(entry); setError(''); setDraft({ date: entry.date, title: entry.title, amount: String(entry.amount), direction: entry.direction, status: entry.status, accountId: entry.accountId, toAccountId: entry.toAccountId || '', category: entry.category || '', statementCreditAllocation: entry.statementCreditAllocation || 'previous', statementDate: entry.statementDate || '', notes: entry.notes || '', recurringRuleId: entry.recurringRuleId || null, occurrenceKey: entry.occurrenceKey || '' }); };
   const save = async (event) => { event.preventDefault(); setSaving(true); setError(''); try { await onSaveTransaction(editing, draft); setEditing(null); setDraft(null); } catch (err) { setError(err.message || 'Could not save transaction.'); } finally { setSaving(false); } };
-  const dismiss = () => { if (!saving && (!editing || window.confirm('Discard changes to this transaction?'))) onClose(); };
+  async function dismiss() {
+    if (saving) return;
+    if (!editing || await confirm({ title: 'Discard transaction changes?', message: 'Your unsaved changes will be lost.', confirmLabel: 'Discard' })) onClose();
+  }
   return <dialog ref={ref} className="budget-activity-dialog" aria-label="Budget transactions" onCancel={(event) => { event.preventDefault(); dismiss(); }} onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
     <div className="budget-activity-heading"><div><h3>{activity.row.category} transactions</h3><p>{activity.month} ? {activity.status === 'cleared' ? 'Actual (cleared)' : 'Projected (not cleared)'}</p></div><button type="button" className="soft-button" disabled={saving} onClick={onClose}>Close</button></div>
     {editing ? <form className="budget-activity-editor" onSubmit={save}><h4>Edit transaction</h4>{editing.isGenerated && <p className="budget-help">Saving creates a one-off transaction for this occurrence; the recurring schedule stays unchanged.</p>}{error && <p className="banner error" role="alert">{error}</p>}<div className="budget-activity-fields">

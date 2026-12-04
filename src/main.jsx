@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.jsx';
+import ActionFeedback from './components/ActionFeedback.jsx';
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   let reloadingForServiceWorker = false;
@@ -40,6 +41,6 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <App />
+    <ActionFeedback><App /></ActionFeedback>
   </StrictMode>,
 );

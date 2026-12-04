@@ -3,8 +3,10 @@ import { budgetApi } from '../api';
 import { formatCurrency, getMonthKey, getTodayKey } from '../budgetEngine';
 import { getCreditStatementPeriod } from '../creditForecast';
 import { buildCreditStatementReview, shiftStatementDate } from './budget/creditStatementReview';
+import { useActionFeedback } from './useActionFeedback';
 
 export default function CreditStatementReview({ accounts, transactions, onTransactionChange, onAccountChange, initialReconciliation, onReconciliationSaved, onStartNew }) {
+  const { confirm } = useActionFeedback();
   const cards = accounts.filter((account) => account.trackingType === 'credit');
   const [open, setOpen] = useState(Boolean(initialReconciliation));
   const [periodDirty, setPeriodDirty] = useState(false);
@@ -33,15 +35,21 @@ export default function CreditStatementReview({ accounts, transactions, onTransa
   const difference = hasBalances ? Math.round((Number(opening) + selectedTotal - Number(closing)) * 100) / 100 : null;
   const changeContext = () => { setPeriodDirty(false); setComparisonDirty(false); setSavedSelection(null); setCustomPeriod(null); setExcluded([]); setOpening(''); setClosing(''); setNotice(''); setError(''); };
   const changePeriod = (patch) => { setPeriodDirty(true); setSavedSelection(null); setCustomPeriod({ start, end, ...patch }); setExcluded([]); setNotice(''); setError(''); };
-  const closeReview = () => {
-    if (busy || ((periodDirty || comparisonDirty) && !window.confirm('Discard unsaved statement review changes?'))) return;
+  const canDiscard = () => !periodDirty && !comparisonDirty || confirm({ title: 'Discard statement review changes?', message: 'Your unsaved statement changes will be lost.', confirmLabel: 'Discard' });
+  const closeReview = async () => {
+    if (busy || !await canDiscard()) return;
     setOpen(false); setAccountId(''); changeContext();
     if (initialReconciliation) onStartNew?.();
   };
-  const startNewReview = () => {
-    if (busy || ((periodDirty || comparisonDirty) && !window.confirm('Discard unsaved statement review changes?'))) return;
+  const startNewReview = async () => {
+    if (busy || !await canDiscard()) return;
     setAccountId(''); setMonth(getMonthKey(getTodayKey())); changeContext(); setOpen(true);
   };
+  async function changeSelection(setSelection, value) {
+    if (!await canDiscard()) return;
+    setSelection(value);
+    changeContext();
+  }
   async function assign(entry, date) {
     if (!date || busy) return;
     setBusy(true); setError(''); setNotice('');
@@ -95,7 +103,7 @@ export default function CreditStatementReview({ accounts, transactions, onTransa
   if (!open) return <section id="credit-statement-review" className="panel credit-statement-review"><div className="panel-head"><div><div className="kicker">Credit cards</div><h2>Statement review</h2></div><button type="button" className="soft-button" onClick={() => setOpen(true)}>Review a statement</button></div></section>;
   return <section id="credit-statement-review" className="panel credit-statement-review"><div className="panel-head"><div><div className="kicker">Credit cards</div><h2>Review a statement</h2></div><button type="button" className="soft-button" disabled={busy} aria-label="Close statement review" onClick={closeReview}>Close</button></div>
     <p className="budget-help">Compare card activity with a statement and move transactions between statement periods. Ledger dates and account balances stay unchanged. Payments and credits can change the remaining amount due after closing.</p>
-    <div className="credit-statement-controls"><label>Credit card<select value={accountId} onChange={(event) => { if ((periodDirty || comparisonDirty) && !window.confirm('Discard unsaved statement review changes?')) return; setAccountId(event.target.value); changeContext(); }}><option value="">Select credit card</option>{cards.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>Statement month<input type="month" value={month} onChange={(event) => { if ((periodDirty || comparisonDirty) && !window.confirm('Discard unsaved statement review changes?')) return; setMonth(event.target.value); changeContext(); }} /></label><label>Period starts<input type="date" value={start} onChange={(event) => changePeriod({ start:event.target.value })} /></label><label>Period ends<input type="date" value={end} onChange={(event) => changePeriod({ end:event.target.value })} /></label><label>Statement opening balance<input type="number" step="0.01" value={opening} onChange={(event) => { setComparisonDirty(true); setOpening(event.target.value); }} placeholder="Amount owed as negative" /></label><label>Statement closing balance<input type="number" step="0.01" value={closing} onChange={(event) => { setComparisonDirty(true); setClosing(event.target.value); }} placeholder="Amount owed as negative" /></label></div>
+    <div className="credit-statement-controls"><label>Credit card<select value={accountId} onChange={(event) => changeSelection(setAccountId, event.target.value)}><option value="">Select credit card</option>{cards.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>Statement month<input type="month" value={month} onChange={(event) => changeSelection(setMonth, event.target.value)} /></label><label>Period starts<input type="date" value={start} onChange={(event) => changePeriod({ start:event.target.value })} /></label><label>Period ends<input type="date" value={end} onChange={(event) => changePeriod({ end:event.target.value })} /></label><label>Statement opening balance<input type="number" step="0.01" value={opening} onChange={(event) => { setComparisonDirty(true); setOpening(event.target.value); }} placeholder="Amount owed as negative" /></label><label>Statement closing balance<input type="number" step="0.01" value={closing} onChange={(event) => { setComparisonDirty(true); setClosing(event.target.value); }} placeholder="Amount owed as negative" /></label></div>
     {account && <>{savedSelection && <p className="inline-note">Reviewing saved reconciliation from {savedSelection.statementEndingDate}.{!savedSelection.statementStartingDate && ' The start date was not saved with this older reconciliation; check the period.'}</p>}<p className="field-hint">Enter balances as negative amounts owed. The comparison includes actual and cleared ledger transactions, not projected entries or ignored bank items. Unchecking a row only removes it from this comparison. Saving a reconciliation marks selected transactions cleared; the difference must be zero. Credit allocation affects the projected payment; an explicit statement date takes precedence.</p><div className="form-actions"><button type="button" className="soft-button" disabled={busy || !valid} onClick={savePeriod}>Save period dates for forecasts</button><button type="button" className="primary-button" disabled={busy || Boolean(savedSelection) || !valid || !hasBalances || Math.abs(difference) > 0.01} onClick={saveReconciliation}>Save reconciliation</button>{savedSelection && <button type="button" className="soft-button" disabled={busy} onClick={startNewReview}>Start new review</button>}<label className="inline-checkbox"><input type="checkbox" checked={showNearby} onChange={(event) => setShowNearby(event.target.checked)} /> Show transactions near this period</label></div>
     {!valid && <p className="banner error">Enter a valid statement start and end date.</p>}{notice && <p className="banner success" role="status">{notice}</p>}{error && <p className="banner error" role="alert">{error}</p>}
     {valid && <><div className="mini-metric-grid"><div className="mini-metric"><span>Selected activity</span><strong>{formatCurrency(selectedTotal)}</strong></div><div className="mini-metric"><span>Calculated closing</span><strong>{hasBalances ? formatCurrency(Number(opening) + selectedTotal) : '-'}</strong></div><div className="mini-metric"><span>Difference</span><strong>{difference === null ? '-' : formatCurrency(difference)}</strong></div></div><div className="table-wrap"><table className="data-table"><thead><tr><th>Include</th><th>Ledger date</th><th>Statement date</th><th>Transaction</th><th>Amount</th><th>Statement assignment</th><th>Credit applies to</th></tr></thead><tbody>{entries.map((entry) => {

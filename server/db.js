@@ -111,6 +111,18 @@ function persist(db) {
   fs.writeFileSync(db.path, JSON.stringify(db.state, null, 2));
 }
 
+function persistSnapshot(db, state) {
+  const tempPath = `${db.path}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, JSON.stringify(state, null, 2), { flag: 'wx' });
+    fs.renameSync(tempPath, db.path);
+  } catch (error) {
+    try { fs.unlinkSync(tempPath); } catch { /* No temporary file remains. */ }
+    throw error;
+  }
+  db.state = state;
+}
+
 function nextId(db, key) {
   const next = db.state.counters[key] || 1;
   db.state.counters[key] = next + 1;
@@ -617,8 +629,16 @@ export function updateTransaction(db, id, transaction) {
 }
 
 export function deleteTransaction(db, id) {
-  db.state.transactions = requireCollection(db, 'transactions').filter((item) => item.id !== Number(id));
-  persist(db);
+  const transactions = requireCollection(db, 'transactions').filter((item) => item.id !== Number(id));
+  persistSnapshot(db, { ...db.state, transactions });
+}
+
+export function restoreTransaction(db, snapshot) {
+  const transactions = requireCollection(db, 'transactions');
+  if (transactions.some(({ id }) => id === snapshot.id)) return null;
+  const record = clone(snapshot);
+  persistSnapshot(db, { ...db.state, transactions: [...transactions, record] });
+  return clone(record);
 }
 
 export function listRecurringRules(db, householdId = null) {
@@ -865,10 +885,7 @@ export function editBudgetStructure(db, householdId, edit) {
       prefs.hiddenGroups = (prefs.hiddenGroups || []).filter((item) => key(item) !== original);
     }
   }
-  const tempPath = `${db.path}.${process.pid}.${Date.now()}.tmp`;
-  try { fs.writeFileSync(tempPath, JSON.stringify(state, null, 2), { flag: 'wx' }); fs.renameSync(tempPath, db.path); }
-  catch (error) { try { fs.unlinkSync(tempPath); } catch { /* no temporary file remains */ } throw error; }
-  db.state = state;
+  persistSnapshot(db, state);
 }
 
 export function listSimplefinConnections(db, householdId) {
