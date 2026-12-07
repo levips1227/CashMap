@@ -88,6 +88,7 @@ export const budgetApi = {
   refreshPlaidAccounts: (id) => apiRequest(`/api/bank/plaid/${id}/accounts`, { method: 'POST', body: {} }),
   savePlaidMappings: (id, mappings) => apiRequest(`/api/bank/plaid/${id}/mappings`, { method: 'PUT', body: { mappings } }),
   syncPlaidDaily: (householdId) => apiRequest('/api/bank/plaid/sync-daily', { method: 'POST', body: { householdId } }),
+  syncAllPlaid: (householdId) => apiRequest('/api/bank/plaid/sync-all', { method: 'POST', body: { householdId } }),
   syncPlaid: (id) => apiRequest(`/api/bank/plaid/${id}/sync`, { method: 'POST', body: {} }),
   resolvePlaidItem: (id, itemId, payload) => apiRequest(`/api/bank/plaid/${id}/review/${itemId}`, { method: 'POST', body: payload }),
   disconnectPlaid: (id) => apiRequest(`/api/bank/plaid/${id}/disconnect`, { method: 'POST', body: {} }),

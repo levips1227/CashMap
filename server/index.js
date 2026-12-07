@@ -2161,6 +2161,27 @@ app.post('/api/bank/plaid/sync-daily', requireAuth, requireHouseholdWriteAccess,
   } catch (error) { sendError(res, error); }
 });
 
+app.post('/api/bank/plaid/sync-all', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
+  try {
+    const householdId = req.activeHouseholdAccess.household.id;
+    assert(Number(req.body?.householdId) === householdId, 'The active household changed. Reload before syncing.');
+    const config = plaidForRequest();
+    const connections = listPlaidConnections(db, householdId, config.environment)
+      .filter((connection) => !connection.disconnected && Object.values(connection.mappings || {}).some(Boolean));
+    const result = { succeeded: 0, accounts: 0, failed: [] };
+    for (const connection of connections) {
+      try {
+        const synced = await syncPlaidConnection(config, householdId, connection.id);
+        result.succeeded += 1;
+        result.accounts += synced.accounts;
+      } catch (error) {
+        result.failed.push({ name: connection.name, message: error.message });
+      }
+    }
+    res.json(result);
+  } catch (error) { sendError(res, error); }
+});
+
 app.post('/api/bank/plaid/:id/sync', requireAuth, requireHouseholdWriteAccess, async (req, res) => {
   try {
     const config = plaidForRequest();

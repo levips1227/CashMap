@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { applyPlaidUpdates, resolvePlaidItem, deletePlaidLinkedTransaction } from '../server/plaidStore.js';
+import { applyPlaidUpdates, resolvePlaidItem, deletePlaidLinkedTransaction, listPlaidItems } from '../server/plaidStore.js';
 
 function withDb(fn) {
   const dir = mkdtempSync(path.join(tmpdir(), 'cashmap-plaid-lifecycle-'));
@@ -44,6 +44,39 @@ test('posting uses the edited name; unpost removes only its created entry', () =
   resolvePlaidItem(db, 1, 1, 1, 'unpost');
   assert.deepEqual(db.state.transactions.map((item) => item.id), [1]);
   assert.equal(db.state.plaidImportItems[0].workflow, 'review');
+}));
+
+test('posted tip updates the existing pending ledger entry and keeps its details and link', () => withDb(db => {
+  sync(db, [raw('pending', { pending:true })]);
+  const { transactionId } = resolvePlaidItem(db, 1, 1, 1, 'create', { category:'Dining', title:'Dinner with guests' });
+  const pending = db.state.transactions.find(({ id }) => id === transactionId);
+  assert.equal(pending.status, 'projected');
+  sync(db, [raw('posted', { pending_transaction_id:'pending', amount:61, date:'2026-02-02' })], 'next', 'posted');
+  const posted = listPlaidItems(db, 1, undefined).find(({ id }) => id === 2);
+  assert.equal(posted.workflow, 'changed');
+  assert.equal(posted.updateBlockedReason, '');
+  assert.throws(() => resolvePlaidItem(db, 1, 1, 2, 'update', { expectedUpdatedAt:'stale' }), /Refresh the list/);
+  assert.throws(() => resolvePlaidItem(db, 1, 1, 2, 'update', { expectedTransactionUpdatedAt:'stale' }), /ledger entry has changed/);
+  resolvePlaidItem(db, 1, 1, 2, 'update', { expectedUpdatedAt:posted.updatedAt, expectedTransactionUpdatedAt:pending.updatedAt });
+  const cleared = db.state.transactions.find(({ id }) => id === transactionId);
+  assert.deepEqual({ ...cleared, updatedAt:pending.updatedAt }, { ...pending, amount:61, date:'2026-02-02', status:'cleared', clearedOn:'2026-02-02' });
+  assert.equal(db.state.transactions.length, 2);
+  assert.equal(db.state.plaidImportItems[0].workflow, 'superseded');
+  assert.equal(db.state.plaidImportItems[1].workflow, 'matched');
+  assert.equal(db.state.plaidImportItems[1].resolution, 'create');
+  assert.throws(() => resolvePlaidItem(db, 1, 1, 2, 'update'), /no longer the posted change/);
+}));
+
+test('same-ID posting becomes updateable and a saved reconciliation guards the ledger', () => withDb(db => {
+  sync(db, [raw('bank', { pending:true })]);
+  const { transactionId } = resolvePlaidItem(db, 1, 1, 1, 'create', { category:'Dining' });
+  assert.throws(() => resolvePlaidItem(db, 1, 1, 1, 'update'), /no longer the posted change/);
+  applyPlaidUpdates(db, 1, 1, 'next', { added:[], modified:[raw('bank', { pending:false })], removed:[], cursor:'posted' });
+  assert.equal(db.state.plaidImportItems[0].workflow, 'changed');
+  db.state.reconciliations = [{ householdId:1, transactionIds:[transactionId] }];
+  assert.match(listPlaidItems(db, 1, undefined)[0].updateBlockedReason, /reconciliation/);
+  assert.throws(() => resolvePlaidItem(db, 1, 1, 1, 'update'), /reconciliation/);
+  assert.equal(db.state.transactions.find(({ id }) => id === transactionId).status, 'projected');
 }));
 
 test('deleting a linked transfer ignores every active bank side and restores each to review', () => withDb(db => {

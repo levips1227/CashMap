@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.1
+
+- Update linked Plaid transactions in place when a changed charge posts. Apply the bank amount and date and mark the ledger entry cleared.
+- Refresh all mapped Plaid accounts from Transactions → Review.
+- Share a searchable category picker between Review and Ledger edits, and improve the mobile Ledger editor layout and touch controls.
+
 ## 1.11.0
 
 - Add a responsive workspace shell with desktop and phone navigation, shared themes and buttons, a compact forecast, and card layouts for transactions.

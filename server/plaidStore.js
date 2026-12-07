@@ -25,7 +25,9 @@ export function listPlaidItems(db, householdId, environment) {
   const connections = new Map(db.state.plaidConnections.filter((item) => item.householdId === householdId && item.environment === environment).map((item) => [item.id, item]));
   return db.state.plaidImportItems.filter((item) => item.householdId === householdId && Number(connections.get(item.connectionId)?.mappings?.[item.externalAccountId])).map((item) => {
     const connection = connections.get(item.connectionId);
-    return { ...copy(item), accountId: Number(connection?.mappings?.[item.externalAccountId]) || null };
+    const accountId = Number(connection.mappings[item.externalAccountId]);
+    const update = isPostedChange(item) ? postedChange(db.state, item, accountId) : null;
+    return { ...copy(item), accountId, ...(update && { updateBlockedReason: update.error || '' }) };
   });
 }
 export function assertPlaidInstitutionAvailable(db, householdId, environment, institutionId) {
@@ -67,6 +69,32 @@ function signedForAccount(tx, accountId) {
   if (tx.accountId !== accountId) return 0;
   return tx.direction === 'expense' ? 1 : tx.direction === 'income' ? -1 : 0;
 }
+
+function isPostedChange(item) {
+  return item?.workflow === 'changed' && !item.pending && Boolean(item.matchedTransactionId);
+}
+
+function postedChange(state, item, accountId) {
+  const transaction = state.transactions.find((tx) => tx.householdId === item.householdId && tx.id === item.matchedTransactionId);
+  if (!transaction) return { error: 'The linked ledger entry is unavailable.' };
+  if (signedForAccount(transaction, accountId) !== (item.direction === 'expense' ? 1 : -1)) {
+    return { error: 'The bank account or direction differs from the linked ledger entry.' };
+  }
+  if (transaction.reconciliationId || state.reconciliations?.some((record) => record.householdId === item.householdId && record.transactionIds?.includes(transaction.id))) {
+    return { error: 'Remove the saved reconciliation before updating this entry.' };
+  }
+  const accountIds = transaction.direction === 'transfer' ? [transaction.accountId, transaction.toAccountId] : [transaction.accountId];
+  for (const id of accountIds) {
+    const account = state.accounts.find((entry) => entry.householdId === item.householdId && entry.id === id);
+    if (!account || account.trackingType === 'loan') return { error: 'A ledger account for this entry is unavailable.' };
+    if (account.openingBalanceDate && item.date < account.openingBalanceDate) return { error: 'The posted date is before an account opening balance.' };
+  }
+  const otherBankLink = transaction.bankExternalId || state.plaidImportItems.some((other) =>
+    other.householdId === item.householdId && other.id !== item.id && other.matchedTransactionId === transaction.id
+    && !['superseded', 'removed'].includes(other.workflow));
+  if (otherBankLink) return { error: 'Another bank item also links to this ledger entry. Review the links before updating.' };
+  return { transaction };
+}
 export function applyPlaidUpdates(db, householdId, connectionId, expectedCursor, updates, accountScope = null) {
   return mutate(db, (state) => {
     const connection = requireConnection(state, householdId, connectionId);
@@ -101,7 +129,7 @@ export function applyPlaidUpdates(db, householdId, connectionId, expectedCursor,
         }
         if (priorWasIgnored) { record.workflow = 'ignored'; record.ignoredWorkflow = 'changed'; }
       }
-      if (old && old.matchedTransactionId && (old.amount !== record.amount || old.date !== record.date || old.direction !== record.direction || old.externalAccountId !== record.externalAccountId)) {
+      if (old && old.matchedTransactionId && old.workflow !== 'superseded' && (old.amount !== record.amount || old.date !== record.date || old.direction !== record.direction || old.externalAccountId !== record.externalAccountId || (old.pending && !record.pending))) {
         if (old.workflow === 'ignored') record.ignoredWorkflow = 'changed';
         else record.workflow = 'changed';
       }
@@ -160,6 +188,21 @@ export function resolvePlaidItem(db, householdId, connectionId, itemId, action, 
   return mutate(db, (state) => {
     const connection = requireConnection(state, householdId, connectionId);
     const item = state.plaidImportItems.find((record) => record.householdId === householdId && record.connectionId === connection.id && record.id === Number(itemId));
+    if (action === 'update') {
+      if (!isPostedChange(item) || (input.expectedUpdatedAt && input.expectedUpdatedAt !== item.updatedAt)) {
+        throw new PlaidReviewError('This item is no longer the posted change you reviewed. Refresh the list first.');
+      }
+      const accountId = Number(connection.mappings?.[item.externalAccountId] || 0);
+      const { transaction, error } = postedChange(state, item, accountId);
+      if (error) throw new PlaidReviewError(error);
+      if (input.expectedTransactionUpdatedAt && input.expectedTransactionUpdatedAt !== transaction.updatedAt) {
+        throw new PlaidReviewError('The linked ledger entry has changed. Refresh the list before updating it.');
+      }
+      const updatedAt = now();
+      Object.assign(transaction, { amount: item.amount, date: item.date, status: 'cleared', clearedOn: item.date, updatedAt });
+      Object.assign(item, { workflow: 'matched', updatedAt });
+      return { itemId: item.id, transactionId: transaction.id };
+    }
     if (item && ['matched', 'changed', 'removed-linked'].includes(item.workflow) && ['unmatch', 'unpost'].includes(action)) {
       if (!item.matchedTransactionId) throw new PlaidReviewError('This bank item is not linked to a transaction.');
       if (action === 'unpost' && !['create', 'transfer'].includes(item.resolution)) throw new PlaidReviewError('Only a transaction posted from this bank item can be unposted.');

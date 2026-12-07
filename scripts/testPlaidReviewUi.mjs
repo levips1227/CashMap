@@ -18,6 +18,13 @@ try {
  assert.match(html, /Matched and posted transactions/);
  assert.match(html, /My entry/);
  assert.match(html, /Unmatch/);
+ assert.match(html, /Refresh transactions/);
+ const posted = { ...items[0], pending:false, workflow:'changed', amount:12, matchedTransactionId:5 };
+ const entry = { id:5, title:'My dinner', amount:10, direction:'expense', date:'2026-01-01', accountId:1, status:'projected' };
+ const changeHtml = renderToStaticMarkup(React.createElement(Review, { items:[posted], accounts:[{ id:1, name:'Checking' }], transactions:[entry], categories:['Food'], accountFilter:'all', groups:['Income','Expenses'] }));
+ assert.match(changeHtml, /<button[^>]*class="primary-button">Update<\/button>/);
+ assert.doesNotMatch(changeHtml, />Post<\/button>/);
+ assert.match(changeHtml, /Ledger: \$10\.00/);
  const creditItems = [{ id:3, connectionId:1, date:'2026-12-01', title:'Platinum Resy Credit', amount:25, direction:'income', accountId:2, workflow:'review' }];
  const creditHistory = [{ id:10, title:'Platinum Resy Credit', amount:100, direction:'income', accountId:2, status:'cleared', category:'Dining', statementCreditAllocation:'current' }];
  const creditHtml = renderToStaticMarkup(React.createElement(Review, { items:creditItems, accounts:[{id:2,name:'Card',trackingType:'credit'}], transactions:creditHistory, categories:['Dining'], accountFilter:'all', groups:['Income','Expenses'] }));

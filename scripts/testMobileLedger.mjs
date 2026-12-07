@@ -46,8 +46,8 @@ try {
       actions: React.createElement('button', null, 'Save'),
     },
   }));
-  const editedCard = editing.match(/<article class="mobile-transaction mobile-transaction-editing">.*?<\/article>/)?.[0];
-  assert.ok(editedCard?.includes('mobile-transaction-heading'));
+  const editedCard = editing.match(/<article class="mobile-transaction mobile-transaction-editing"[^>]*>.*?<\/article>/)?.[0];
+  assert.ok(editedCard?.includes('mobile-ledger-edit-fields'));
   assert.ok(editedCard?.includes('aria-label="Amount"'));
   assert.ok(editedCard?.includes('aria-label="Status"'));
   assert.ok(editedCard?.includes('Account balance'));

@@ -38,6 +38,7 @@ import LegacyLoanManager from './LegacyLoanManager';
 import MobileTransactionLedger, { MobileLedgerSort } from './components/MobileTransactionLedger';
 import PlaidBankPanel from './components/PlaidBankPanel';
 import PlaidReview from './components/PlaidReview';
+import CategorySearch from './components/CategorySearch';
 import PlaidRecurringReview from './components/PlaidRecurringReview';
 import { suggestCreditAllocation } from './components/plaidSuggestions';
 import CreditStatementReview from './components/CreditStatementReview';
@@ -1249,7 +1250,11 @@ export default function App() {
     if (inlineTransactionKey === null) return;
     const forms = document.querySelectorAll('.ledger-edit-title');
     const visibleForm = Array.from(forms).find((form) => form.getClientRects().length > 0);
-    visibleForm?.focus();
+    const mobileEditor = visibleForm?.closest('.mobile-transaction-editing');
+    if (mobileEditor) {
+      mobileEditor.focus({ preventScroll: true });
+      if (window.matchMedia('(max-width: 820px)').matches) mobileEditor.scrollIntoView({ block: 'start' });
+    } else visibleForm?.focus();
   }, [inlineTransactionKey]);
   const [transactionDraft, setTransactionDraft] = useState(getDefaultTransactionDraft());
   const [batchTransactionRows, setBatchTransactionRows] = useState(() => getDefaultBatchTransactionRows());
@@ -1377,6 +1382,8 @@ export default function App() {
   const isAdmin = session.user?.role === 'Admin';
   const settingsGroups = settingsGroupsFor(session.user?.role);
   const activeHousehold = data.activeHousehold || null;
+  const currentHouseholdId = useRef(null);
+  useEffect(() => { currentHouseholdId.current = activeHousehold?.id; }, [activeHousehold?.id]);
   const settingsHouseholdId = settingsTab === 'admin-households' ? adminSelectedHouseholdId : activeHousehold?.id;
   const canManageActiveHousehold = Boolean(activeHousehold?.canManage);
   const hasActiveHousehold = Boolean(activeHousehold?.id);
@@ -1408,6 +1415,21 @@ export default function App() {
   }, [activeHousehold?.id, activeHousehold?.canEdit]);
   const plaidReviewCount = (plaidState?.items || []).filter((item) => ['review', 'changed', 'removed-linked'].includes(item.workflow)).length;
   const simplefinReviewCount = (data.bankSyncItems || []).filter((item) => item.status === 'review').length;
+  const canRefreshPlaid = activeHousehold?.canEdit && plaidState?.configured && plaidState.enabled
+    && plaidState.connections.some((connection) => !connection.disconnected && Object.values(connection.mappings || {}).some(Boolean));
+
+  async function refreshReviewTransactions() {
+    const householdId = activeHousehold.id;
+    const result = await budgetApi.syncAllPlaid(householdId);
+    if (currentHouseholdId.current !== householdId) return result;
+    const [latest, workspace] = await Promise.all([budgetApi.getPlaid(), budgetApi.bootstrap()]);
+    if (currentHouseholdId.current !== householdId || workspace.activeHousehold?.id !== householdId) return result;
+    setPlaidState(latest);
+    setData((current) => current.activeHousehold?.id === householdId
+      ? { ...current, transactions: workspace.transactions, recurringOverrides: workspace.recurringOverrides }
+      : current);
+    return result;
+  }
 
   useEffect(() => {
     const storageKey = getDebtPayoffStorageKey(session.user?.id, activeHousehold?.id);
@@ -3651,12 +3673,13 @@ export default function App() {
   }
 
   const linkedPlaidItems = editingTransactionId ? (plaidState?.items || []).filter((item) => item.matchedTransactionId === editingTransactionId && ['matched', 'changed', 'removed-linked'].includes(item.workflow)) : [];
-  const linkedPlaidDetails = linkedPlaidItems.length > 0 && <div className="ledger-plaid-links"><strong>Linked bank transactions</strong>{linkedPlaidItems.map((item) => <div key={item.id}><span>{item.date} ? {item.title} ? {formatCurrency(item.amount)} ({['create', 'transfer'].includes(item.resolution) ? 'posted' : 'matched'})</span><button type="button" className="link-button" disabled={busy} onClick={() => undoPlaidLink(item)}>{['create', 'transfer'].includes(item.resolution) ? 'Unpost' : 'Unmatch'}</button></div>)}</div>;
+  const linkedPlaidDetails = linkedPlaidItems.length > 0 && <div className="ledger-plaid-links"><strong>Linked bank transactions</strong>{linkedPlaidItems.map((item) => <div key={item.id}><span>{item.date} · {item.title} · {formatCurrency(item.amount)} ({['create', 'transfer'].includes(item.resolution) ? 'posted' : 'matched'})</span><button type="button" className="link-button" disabled={busy} onClick={() => undoPlaidLink(item)}>{['create', 'transfer'].includes(item.resolution) ? 'Unpost' : 'Unmatch'}</button></div>)}</div>;
   const ledgerEditor = inlineTransactionKey === null ? null : {
     date: <input aria-label="Date" type="date" required value={transactionDraft.date} onChange={(event) => editField('date', event.target.value)} />,
     title: <input className="ledger-edit-title" aria-label="Title" required value={transactionDraft.title} onChange={(event) => editField('title', event.target.value)} />,
-    category: <input aria-label="Category" placeholder="Category" value={transactionDraft.category} onChange={(event) => editField('category', event.target.value)} />,
-    notes: <><input aria-label="Notes" placeholder="Notes" value={transactionDraft.notes} onChange={(event) => editField('notes', event.target.value)} />{transactionDraft.direction !== 'transfer' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <label>Statement activity date <input type="date" aria-label="Statement activity date" title="Optional: changes the statement cycle only, not the ledger date or account balance. For credits, it overrides the allocation choice." value={transactionDraft.statementDate || ''} onChange={(event) => editField('statementDate', event.target.value)} /></label>}{transactionDraft.direction === 'income' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <label>Credit applies to<select aria-label="Credit applies to" disabled={Boolean(transactionDraft.statementDate)} value={transactionDraft.statementDate ? 'date' : (transactionDraft.statementCreditAllocation || 'previous')} onChange={(event) => setTransactionDraft((draft) => ({ ...draft, statementCreditAllocation:event.target.value, creditAllocationEdited:true }))}><option value="date" disabled>Use statement activity date</option><option value="previous">Previous statement payment</option><option value="current">Current statement</option></select></label>}</>,
+    category: <CategorySearch label="Category" value={transactionDraft.category} onChange={(category) => editField('category', category)} options={categoryOptions} allowCustom />,
+    notes: <input aria-label="Notes" placeholder="Notes" value={transactionDraft.notes} onChange={(event) => editField('notes', event.target.value)} />,
+    statementFields: <>{transactionDraft.direction !== 'transfer' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <label className="field"><span className="field-label">Statement activity date</span><input type="date" aria-label="Statement activity date" title="Optional: changes the statement cycle only, not the ledger date or account balance. For credits, it overrides the allocation choice." value={transactionDraft.statementDate || ''} onChange={(event) => editField('statementDate', event.target.value)} /></label>}{transactionDraft.direction === 'income' && ledgerAccounts.find((account) => account.id === Number(transactionDraft.accountId))?.trackingType === 'credit' && <label className="field"><span className="field-label">Credit applies to</span><select aria-label="Credit applies to" disabled={Boolean(transactionDraft.statementDate)} value={transactionDraft.statementDate ? 'date' : (transactionDraft.statementCreditAllocation || 'previous')} onChange={(event) => setTransactionDraft((draft) => ({ ...draft, statementCreditAllocation:event.target.value, creditAllocationEdited:true }))}><option value="date" disabled>Use statement activity date</option><option value="previous">Previous statement payment</option><option value="current">Current statement</option></select></label>}</>,
     amount: <input aria-label="Amount" type="number" required inputMode="decimal" min="0" step="0.01" value={transactionDraft.amount} onChange={(event) => editField('amount', event.target.value)} />,
     direction: <select aria-label="Direction" value={transactionDraft.direction} onChange={(event) => editField('direction', event.target.value)}>{lookups.ruleDirections.map((direction) => <option key={direction} value={direction.toLowerCase()}>{direction}</option>)}</select>,
     status: <select aria-label="Status" value={transactionDraft.status} onChange={(event) => editField('status', event.target.value)}>{lookups.statuses.map((status) => <option key={status} value={status.toLowerCase()}>{status}</option>)}</select>,
@@ -3665,7 +3688,8 @@ export default function App() {
       setTransactionDraft((draft) => ({ ...draft, accountId, toAccountId: draft.toAccountId === accountId ? '' : draft.toAccountId }));
     }}><option value="">Select account</option>{ledgerAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>,
     destination: transactionDraft.direction === 'transfer' && <select aria-label="Destination account" required value={transactionDraft.toAccountId} onChange={(event) => editField('toAccountId', event.target.value ? Number(event.target.value) : '')}><option value="">Select destination</option>{ledgerAccounts.filter((account) => account.id !== transactionDraft.accountId).map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select>,
-    actions: <>{linkedPlaidDetails}<button type="button" className="primary-button" disabled={busy} onClick={saveLedgerRow}>Save</button><button type="button" className="link-button" disabled={busy} onClick={closeTransactionEditor}>Cancel</button></>,
+    bankLinks: linkedPlaidDetails,
+    actions: <><button type="button" className="primary-button" disabled={busy} onClick={saveLedgerRow}>Save</button><button type="button" className="link-button" disabled={busy} onClick={closeTransactionEditor}>Cancel</button></>,
     error: transactionError && <p className="ledger-edit-error" role="alert">{transactionError}</p>,
   };
 
@@ -3916,7 +3940,7 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} />}
+      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} canRefresh={canRefreshPlaid} onRefresh={refreshReviewTransactions} />}
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && simplefinReviewCount > 0 && <section className="panel">{(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review' && (reviewAccountFilter === 'all' || Number(item.accountId) === Number(reviewAccountFilter))).map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}</section>}
       {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" className="accounts-page-nav" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
 
@@ -4208,7 +4232,7 @@ export default function App() {
                       </td>
                       <td>{edit ? edit.date : formatDateLabel(entry.date)}</td>
                       <td>
-                        {edit ? <div className="ledger-edit-stack">{edit.title}{edit.category}{edit.notes}</div> : <>
+                        {edit ? <div className="ledger-edit-stack">{edit.title}{edit.category}{edit.notes}{edit.statementFields}</div> : <>
                           <div className="table-primary">{entry.title}</div>
                           <div className="table-secondary">{entry.category || (entry.sourceType === 'credit-payment' ? 'Estimated card payment' : entry.sourceType)}</div>
                         </>}
@@ -4232,7 +4256,7 @@ export default function App() {
                       <td>{formatCurrency(entry.totalBalanceAfter)}</td>
                       <td>
                         <div className="card-row-actions">
-                          {edit ? edit.actions : entry.sourceType === 'manual' ? (
+                          {edit ? <>{edit.bankLinks}{edit.actions}</> : entry.sourceType === 'manual' ? (
                             <>
                               <button type="button" className="link-button" onClick={() => editTransaction(entry)}>Edit</button>
                               <button type="button" className="link-button danger" onClick={() => removeTransaction(entry.id)}>Delete</button>
