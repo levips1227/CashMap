@@ -34,6 +34,7 @@
   "devDependencies": {
     "@actual-app/api": "^26.11.0",
     "@eslint/js": "^9.39.4",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.2.0",
@@ -45,7 +46,7 @@
     "eslint-plugin-react-refresh": "^0.4.20",
     "globals": "^16.4.0",
     "postcss": "^8.5.16",
-    "tailwindcss": "^4.1.13",
+    "tailwindcss": "^4.3.5",
     "vite": "^7.3.6"
   },
   "allowScripts": {

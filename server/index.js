@@ -146,7 +146,7 @@ app.use(helmet({
       frameSrc: ["'self'", 'https://accounts.google.com', 'https://*.plaid.com'],
       imgSrc: ["'self'", 'data:', 'blob:', 'https://*.googleusercontent.com'],
       objectSrc: ["'none'"],
-      scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'", 'https://cdn.tailwindcss.com', 'https://accounts.google.com', 'https://cdn.plaid.com'],
+      scriptSrc: ["'self'", 'https://accounts.google.com', 'https://cdn.plaid.com'],
       styleSrc: ["'self'", "'unsafe-inline'"],
       upgradeInsecureRequests: NODE_ENV === 'production' ? [] : null,
       workerSrc: ["'self'", 'blob:'],
