@@ -1,6 +1,7 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import bcrypt from 'bcryptjs';
+import helmet from 'helmet';
 import crypto from 'crypto';
 import { canUndoTransactionDelete, registerTransactionUndo, undoTransactionDelete } from './transactionUndo.js';
 import { OAuth2Client } from 'google-auth-library';
@@ -133,6 +134,29 @@ const COOKIE_SECURE = process.env.COOKIE_SECURE === undefined
 
 const app = express();
 app.set('trust proxy', process.env.TRUST_PROXY === 'true');
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      baseUri: ["'self'"],
+      connectSrc: ["'self'", 'https://accounts.google.com', 'https://oauth2.googleapis.com', 'https://*.plaid.com'],
+      fontSrc: ["'self'", 'data:'],
+      formAction: ["'self'", 'https://accounts.google.com'],
+      frameAncestors: ["'none'"],
+      frameSrc: ["'self'", 'https://accounts.google.com', 'https://*.plaid.com'],
+      imgSrc: ["'self'", 'data:', 'blob:', 'https://*.googleusercontent.com'],
+      objectSrc: ["'none'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'", 'https://cdn.tailwindcss.com', 'https://accounts.google.com', 'https://cdn.plaid.com'],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      upgradeInsecureRequests: NODE_ENV === 'production' ? [] : null,
+      workerSrc: ["'self'", 'blob:'],
+    },
+  },
+  crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+  hsts: NODE_ENV === 'production'
+    ? { maxAge: 31536000, includeSubDomains: false, preload: false }
+    : false,
+}));
 app.use(express.json({ limit: '2mb' }));
 app.use(cookieParser());
 

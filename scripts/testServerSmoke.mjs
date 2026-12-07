@@ -37,7 +37,12 @@ try {
     } catch { await new Promise(resolve => setTimeout(resolve, 100)); }
   }
   assert.ok(ready, `Server did not start: ${output}`);
-  assert.equal((await fetch(base)).status, 200);
+  const frontend = await fetch(base);
+  assert.equal(frontend.status, 200);
+  assert.match(frontend.headers.get('content-security-policy') || '', /default-src 'self'/);
+  assert.match(frontend.headers.get('strict-transport-security') || '', /max-age=31536000/);
+  assert.equal(frontend.headers.get('x-powered-by'), null);
+  assert.equal(frontend.headers.get('x-content-type-options'), 'nosniff');
   const invalid = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'SmokeAdmin', password: 'wrong' }) });
   assert.equal(invalid.status, 401);
   const login = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'SmokeAdmin', password }) });
