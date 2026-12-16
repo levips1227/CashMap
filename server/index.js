@@ -101,6 +101,7 @@ import {
 import { accountColorPalette, defaultAdminSettings } from './defaultState.js';
 import { plaidConfig, ensurePlaidConfigured, plaidRequest, encryptPlaidToken, decryptPlaidToken, readPlaidUpdates } from './plaidClient.js';
 import { syncDailyConnections } from './plaidDailySync.js';
+import { installPasskeys } from './passkeys.js';
 import { listPlaidConnections, getPlaidConnection, listPlaidItems, createPlaidConnection, assertPlaidInstitutionAvailable, updatePlaidConnection, updatePlaidMappings, applyPlaidUpdates, resolvePlaidItem, deletePlaidLinkedTransaction, savePlaidRecurringStreams, setPlaidRecurringWorkflow } from './plaidStore.js';
 import {
   defaultAdminSettings as legacyLoanAdminDefaults,
@@ -1325,6 +1326,8 @@ purgeExpiredArchivedHouseholds();
 app.get('/api/health', (req, res) => {
   res.json({ ok: true });
 });
+
+installPasskeys(app, { db, requireAuth, setSessionCookie, secure: COOKIE_SECURE });
 
 app.get('/api/auth/me', (req, res) => {
   const user = getUserFromRequest(req);

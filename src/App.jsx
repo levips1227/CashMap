@@ -1404,7 +1404,7 @@ export default function App() {
           const [latest, workspace] = await Promise.all([budgetApi.getPlaid(), budgetApi.bootstrap()]);
           if (cancelled) return;
           setPlaidState(latest);
-          setData((current) => current.activeHousehold?.id === householdId && workspace.activeHousehold?.id === householdId ? { ...current, transactions: workspace.transactions, recurringOverrides: workspace.recurringOverrides } : current);
+          setData((current) => current.activeHousehold?.id === householdId && workspace.activeHousehold?.id === householdId ? { ...current, transactions: workspace.transactions, recurringRules: workspace.recurringRules, recurringOverrides: workspace.recurringOverrides } : current);
           if (sync.failed) setBanner({ type:'error', message:'Automatic bank sync failed for one or more connections. Open Accounts ? Bank connections to retry.' });
         } catch {
           if (!cancelled) setBanner({ type:'error', message:'Could not complete automatic bank sync. Open Accounts ? Bank connections to retry.' });
@@ -1426,7 +1426,7 @@ export default function App() {
     if (currentHouseholdId.current !== householdId || workspace.activeHousehold?.id !== householdId) return result;
     setPlaidState(latest);
     setData((current) => current.activeHousehold?.id === householdId
-      ? { ...current, transactions: workspace.transactions, recurringOverrides: workspace.recurringOverrides }
+      ? { ...current, transactions: workspace.transactions, recurringRules: workspace.recurringRules, recurringOverrides: workspace.recurringOverrides }
       : current);
     return result;
   }
@@ -3940,7 +3940,7 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} canRefresh={canRefreshPlaid} onRefresh={refreshReviewTransactions} />}
+      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} recurringRules={data.recurringRules} recurringOverrides={data.recurringOverrides} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} canRefresh={canRefreshPlaid} onRefresh={refreshReviewTransactions} />}
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && simplefinReviewCount > 0 && <section className="panel">{(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review' && (reviewAccountFilter === 'all' || Number(item.accountId) === Number(reviewAccountFilter))).map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}</section>}
       {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" className="accounts-page-nav" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
 

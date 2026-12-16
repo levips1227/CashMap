@@ -15,6 +15,12 @@ Plaid Sandbox runs against simulated institutions and a separate CashMap databas
 
 The Sandbox database is stored under `tmp/plaid-sandbox/` and is separate from the normal database. Accounts can be mapped to existing accounts or created from a linked Plaid account; review the opening balance, date, and card payment settings. Mapped connections automatically check for transactions on the first editable household visit each Eastern-time day; use **Get transactions** to check manually. The check retrieves transactions already available from Plaid; it does not force an immediate bank refresh. No automatic webhook updates are implemented. Production is disabled by default and requires further security, transfer-matching, OAuth, and end-to-end review before connecting real accounts.
 
+### Matching recurring transactions
+
+In **Transactions → Review**, select **Match** to link a bank item to a scheduled occurrence without editing it in Ledger first. Review checks the account, direction and amount within 30 days of the bank date, independently of Ledger filters. A unique same-day match is preselected. Confirm it with **Match** or use **Match / Post** for selected rows.
+
+Matching keeps the scheduled date, category and notes. A pending charge stays projected until it clears. A posted charge uses the bank date as its clearing date.
+
 ## Plaid Production readiness
 
 The server has a Production configuration and an explicit enable switch, but **the integration is not yet approved for real accounts**. Sandbox Link, token exchange, account mapping, and sync have been exercised; Production OAuth and the complete pending/posted, transfer, matching, recovery, and multi-household workflows have not been fully validated. Automatic webhooks and reauthentication/update-mode flows are not implemented. Plaid activity requires review before it is matched to an existing ledger entry or added. Test matching behavior on a disposable copy first.
@@ -308,6 +314,8 @@ cd "P:\Codex\Budget projection"
 npm.cmd ci
 npm.cmd run dev:full
 ```
+
+On Windows, Vite polls for file changes every half second so development also works on mapped network drives.
 
 Local addresses:
 

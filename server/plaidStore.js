@@ -1,4 +1,5 @@
 ﻿import fs from 'node:fs';
+import { matchesBankItem, recurringMatchCandidates, signedForAccount } from '../src/plaidMatchCandidates.js';
 
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const now = () => new Date().toISOString();
@@ -64,12 +65,6 @@ export function updatePlaidMappings(db, householdId, id, mappings) {
     return { id: connection.id, mappings: connection.mappings };
   });
 }
-function signedForAccount(tx, accountId) {
-  if (tx.direction === 'transfer') return tx.accountId === accountId ? 1 : tx.toAccountId === accountId ? -1 : 0;
-  if (tx.accountId !== accountId) return 0;
-  return tx.direction === 'expense' ? 1 : tx.direction === 'income' ? -1 : 0;
-}
-
 function isPostedChange(item) {
   return item?.workflow === 'changed' && !item.pending && Boolean(item.matchedTransactionId);
 }
@@ -184,6 +179,35 @@ export function deletePlaidLinkedTransaction(db, householdId, transactionId) {
   });
 }
 
+// Recompute the occurrence inside the same mutation as the bank link. A saved,
+// skipped or rescheduled occurrence must never create a second ledger entry.
+function saveRecurringMatch(state, item, accountId, input) {
+  if (typeof input.occurrenceKey !== 'string' || input.transactionId != null) {
+    throw new PlaidReviewError('Choose a single matching transaction.');
+  }
+  const { householdId } = item;
+  const belongs = (record) => record.householdId === householdId;
+  const candidates = recurringMatchCandidates([{ ...item, accountId }], {
+    accounts: state.accounts.filter(belongs),
+    transactions: state.transactions.filter(belongs),
+    recurringRules: state.recurringRules.filter((rule) => belongs(rule) && input.occurrenceKey.startsWith(`${rule.id}:`)),
+    recurringOverrides: state.recurringOverrides.filter(belongs),
+  });
+  const occurrence = candidates.get(item.id)?.find((entry) => entry.occurrenceKey === input.occurrenceKey);
+  if (!occurrence) throw new PlaidReviewError('This recurring transaction is no longer available to match. Refresh the review list.');
+
+  const { date, title, amount, direction, status, toAccountId, category, notes, recurringRuleId, occurrenceKey } = occurrence;
+  const timestamp = now();
+  const transaction = {
+    id: state.counters.transactions++, householdId, date, title, amount, direction, status,
+    accountId: occurrence.accountId, toAccountId: toAccountId ?? null, category, notes, recurringRuleId, occurrenceKey,
+    statementCreditAllocation: 'previous', statementDate: null, clearedOn: null, reconciliationId: null,
+    createdAt: timestamp, updatedAt: timestamp,
+  };
+  state.transactions.push(transaction);
+  return transaction;
+}
+
 export function resolvePlaidItem(db, householdId, connectionId, itemId, action, input = {}) {
   return mutate(db, (state) => {
     const connection = requireConnection(state, householdId, connectionId);
@@ -244,9 +268,10 @@ export function resolvePlaidItem(db, householdId, connectionId, itemId, action, 
     if (!account) throw new PlaidReviewError('Map this Plaid account to a CashMap account first.');
     let transaction;
     if (action === 'match') {
-      transaction = state.transactions.find((record) => record.householdId === householdId && record.id === Number(input.transactionId));
-      const sign = item.direction === 'expense' ? 1 : -1;
-      if (!transaction || signedForAccount(transaction, accountId) !== sign || Math.abs(Number(transaction.amount) - item.amount) >= 0.005) throw new PlaidReviewError('Choose a ledger transaction with the same account, direction and amount.');
+      transaction = Object.hasOwn(input, 'occurrenceKey')
+        ? saveRecurringMatch(state, item, accountId, input)
+        : state.transactions.find((record) => record.householdId === householdId && record.id === Number(input.transactionId));
+      if (!transaction || !matchesBankItem(transaction, { ...item, accountId })) throw new PlaidReviewError('Choose a ledger transaction with the same account, direction and amount.');
       if (state.plaidImportItems.some((other) => other.id !== item.id && other.householdId === householdId && other.matchedTransactionId === transaction.id && other.externalAccountId === item.externalAccountId && other.workflow === 'matched')) throw new PlaidReviewError('That ledger transaction is already linked to this account’s bank activity.');
       if (transaction.bankExternalId) throw new PlaidReviewError('That ledger transaction is already linked to another bank import.');
     } else if (action === 'create' || action === 'transfer') {

@@ -263,10 +263,16 @@ export function setUserActiveHousehold(db, { id, householdId }) {
   return clone(user);
 }
 
+export function saveUserPasskeys(db, id, passkeys) {
+  const users = db.state.users.map((user) => user.id === id ? { ...user, passkeys } : user);
+  persistSnapshot(db, { ...db.state, users });
+}
+
 export function setUserPassword(db, { id, passwordHash }) {
   const user = getUserById(db, id);
   if (!user) return null;
   user.password_hash = passwordHash;
+  delete user.passkeys;
   persist(db);
   return clone(user);
 }

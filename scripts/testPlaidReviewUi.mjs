@@ -19,6 +19,18 @@ try {
  assert.match(html, /My entry/);
  assert.match(html, /Unmatch/);
  assert.match(html, /Refresh transactions/);
+ const rule = { id:7, title:'Scheduled bill', amount:10, direction:'expense', accountId:1, startsOn:'2025-12-01', frequencyUnit:'month', frequencyInterval:1, status:'active' };
+ const reviewBill = (transactions, recurringOverrides = []) => renderToStaticMarkup(React.createElement(Review, {
+   items:[items[0]], accounts:[{id:1,name:'Checking'}], transactions, recurringRules:[rule], recurringOverrides,
+   categories:['Food'], accountFilter:'all', groups:['Income','Expenses'],
+ }));
+ const projected = reviewBill([]);
+ assert.match(projected, /2026-01-01 · Scheduled bill/);
+ assert.match(projected, /<button[^>]*class="primary-button">Match<\/button>/);
+ const saved = { ...rule, id:9, recurringRuleId:7, occurrenceKey:'7:2026-01-01', date:'2026-01-01', status:'projected', title:'Saved bill' };
+ assert.match(reviewBill([saved]), /2026-01-01 · Saved bill/);
+ assert.match(reviewBill([{ ...saved, recurringRuleId:null, occurrenceKey:'' }]), /Choose a match \(2 suggested\)/);
+ assert.doesNotMatch(reviewBill([], [{ ruleId:7, occurrenceDate:'2026-01-01', action:'skip' }]), /Scheduled bill/);
  const posted = { ...items[0], pending:false, workflow:'changed', amount:12, matchedTransactionId:5 };
  const entry = { id:5, title:'My dinner', amount:10, direction:'expense', date:'2026-01-01', accountId:1, status:'projected' };
  const changeHtml = renderToStaticMarkup(React.createElement(Review, { items:[posted], accounts:[{ id:1, name:'Checking' }], transactions:[entry], categories:['Food'], accountFilter:'all', groups:['Income','Expenses'] }));

@@ -14,6 +14,26 @@ function withDb(fn) {
 const raw = (id, extra={}) => ({ transaction_id:id, account_id:'bank', date:'2026-02-01', amount:50, name:'Bank name', ...extra });
 const sync = (db, data, old='', next='next') => applyPlaidUpdates(db, 1, 1, old, { added:data, modified:[], removed:[], cursor:next });
 
+test('matching a scheduled bill saves it once, even when the charge posts a day later', () => withDb(db => {
+  db.state.recurringRules = [{ id:7, householdId:1, accountId:1, direction:'expense', title:'Phone bill', amount:50,
+    category:'Utilities', notes:'Monthly', startsOn:'2026-01-31', frequencyUnit:'month', frequencyInterval:1, status:'active' }];
+  db.state.recurringOverrides = [];
+  sync(db, [raw('charge'), raw('another')]);
+  const payload = { occurrenceKey:'7:2026-01-31' };
+  assert.equal(db.state.transactions.length, 1);
+  const { transactionId } = resolvePlaidItem(db, 1, 1, 1, 'match', payload);
+  const saved = db.state.transactions.find((entry) => entry.id === transactionId);
+  assert.equal(saved.occurrenceKey, payload.occurrenceKey);
+  assert.equal(saved.recurringRuleId, 7);
+  assert.equal(saved.category, 'Utilities');
+  assert.equal(saved.date, '2026-01-31');
+  assert.equal(saved.status, 'cleared');
+  assert.equal(saved.clearedOn, '2026-02-01');
+  assert.equal(db.state.plaidImportItems[0].matchedTransactionId, transactionId);
+  assert.throws(() => resolvePlaidItem(db, 1, 1, 2, 'match', payload), /no longer available/);
+  assert.equal(db.state.transactions.length, 2);
+}));
+
 test('undo restores the same ignore and a skipped confirmation cannot ignore a linked item', () => withDb(db => {
   sync(db, [raw('item')]);
   const ignored = resolvePlaidItem(db, 1, 1, 1, 'ignore', { onlyUnlinked: true });

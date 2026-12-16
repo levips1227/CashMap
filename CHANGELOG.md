@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.2
+
+- Match Plaid charges to projected recurring transactions directly in Review, individually or in bulk. Matching saves the scheduled occurrence once and preserves its category and notes.
+- Keep checkboxes square on touchscreens.
+- Use polling for the Windows development server to prevent file watcher crashes on network drives.
+
 ## 1.11.1
 
 - Update linked Plaid transactions in place when a changed charge posts. Apply the bank amount and date and mark the ledger entry cleared.

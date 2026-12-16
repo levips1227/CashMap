@@ -1,24 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import CategorySearch from './CategorySearch';
 import { budgetApi } from '../api';
 import { formatCurrency } from '../budgetEngine';
 import { suggestCategory, suggestCreditAllocation } from './plaidSuggestions';
-import { suggestMatches } from './plaidMatching';
+import { matchesBankItem, recurringMatchCandidates } from '../plaidMatchCandidates';
+import { matchPayload, suggestMatches } from './plaidMatching';
 import { planBulkReviews } from './plaidBulkReview';
 import { filterAndSortReviews } from './reviewList';
 import { useActionFeedback } from './useActionFeedback';
 
-function matches(entry, item) {
-  const sign = item.direction === 'expense' ? 1 : -1;
-  const side = entry.direction === 'transfer' ? (entry.accountId === item.accountId ? 1 : entry.toAccountId === item.accountId ? -1 : 0) : entry.accountId === item.accountId ? (entry.direction === 'expense' ? 1 : -1) : 0;
-  return side === sign && Math.abs(Number(entry.amount) - item.amount) < 0.005;
-}
-
-function candidatesFor(item, items, transactions) {
-  return transactions.filter((entry) => matches(entry, item) && !entry.bankExternalId && !items.some((other) => other.id !== item.id && other.matchedTransactionId === entry.id && other.externalAccountId === item.externalAccountId && other.workflow === 'matched'));
-}
-function decisionFor(item, items, transactions, categories, drafts, accounts) {
-  const candidates = candidatesFor(item, items, transactions);
+function decisionFor(item, { items, transactions, categories, drafts, accounts, recurringMatches }) {
+  const candidates = transactions.filter((entry) => matchesBankItem(entry, item) && !entry.bankExternalId && !items.some((other) => other.id !== item.id && other.matchedTransactionId === entry.id && other.externalAccountId === item.externalAccountId && other.workflow === 'matched'));
+  candidates.push(...(recurringMatches.get(item.id) || []));
   const { suggested, confidentMatch } = suggestMatches(item, candidates);
   const suggestion = suggestCategory(item, transactions, categories);
   const draft = drafts[item.id] || {};
@@ -59,12 +52,12 @@ function ReviewItem({ item, accounts, categories, busy, onResolve, decision, onC
   const [findOther, setFindOther] = useState(false);
   const account = accounts.find((entry) => entry.id === item.accountId);
   const openingConflict = account?.openingBalanceDate && item.date < account.openingBalanceDate;
-  const selectedMatch = candidates.find((entry) => entry.id === Number(matchId));
+  const selectedMatch = candidates.find((entry) => String(entry.id) === matchId);
   const canPost = categories.includes(category) && item.workflow === 'review' && !item.matchedTransactionId;
   const postedChange = item.workflow === 'changed' && !item.pending && Boolean(item.matchedTransactionId);
   const updateBlocked = item.updateBlockedReason || (!linkedEntry && 'The linked ledger entry is unavailable.');
   const update = () => onResolve(item, { action: 'update', expectedUpdatedAt: item.updatedAt, expectedTransactionUpdatedAt: linkedEntry?.updatedAt });
-  const act = () => mode === 'match' ? onResolve(item, { action:'match', transactionId:Number(matchId) }) : mode === 'transfer' ? onResolve(item, { action:'transfer', otherAccountId:Number(otherAccount), title }) : onResolve(item, { action:'create', category, title, ...(isCardCredit ? { statementCreditAllocation:creditAllocation } : {}) });
+  const act = () => mode === 'match' ? onResolve(item, matchPayload(selectedMatch)) : mode === 'transfer' ? onResolve(item, { action:'transfer', otherAccountId:Number(otherAccount), title }) : onResolve(item, { action:'create', category, title, ...(isCardCredit ? { statementCreditAllocation:creditAllocation } : {}) });
   return <>
     <tr role="row" className={`review-table-row${selected ? ' selected' : ''}`}>
       <td role="cell" className="review-selection"><label><input type="checkbox" aria-label={`Select ${item.title} ${item.date}`} disabled={busy} checked={selected} onChange={(event) => onSelect(event.target.checked)} /></label></td>
@@ -98,7 +91,7 @@ function ReviewItem({ item, accounts, categories, busy, onResolve, decision, onC
         {!item.accountId && <p>Map this bank account in Accounts &gt; Bank connections before adding or matching.</p>}
         <div className="review-match-card">
           <div className="review-match-heading"><div><h4>{suggested.length} suggested {suggested.length === 1 ? 'match' : 'matches'}</h4><p>Choose the matching transaction, then select Match above.</p></div><label className="review-other-toggle"><input type="checkbox" checked={findOther} onChange={(event) => setFindOther(event.target.checked)} /> Show other matches</label></div>
-          {(findOther ? candidates : suggested).length ? <div className="review-match-list" role="radiogroup" aria-label={`Matching transactions for ${item.title}`}><div className="review-match-columns" aria-hidden="true"><span></span><span>Transaction</span><span>Date</span><span>Status</span><span>Amount</span></div>{(findOther ? candidates : suggested).map((entry) => <label className={`review-match-option${Number(matchId) === entry.id ? ' is-selected' : ''}`} key={entry.id}><input type="radio" name={`match-${item.id}`} checked={Number(matchId) === entry.id} onChange={() => onChange({ matchId:String(entry.id), mode:'match' })} /><span className="review-match-name">{entry.title}{entry.direction === 'transfer' && <small>Transfer</small>}</span><span>{entry.date}</span><span className="review-match-status">{entry.status}</span><span className="review-match-amount">{formatCurrency(entry.amount)}</span></label>)}</div> : <p className="review-no-matches">No matching transactions found.</p>}
+          {(findOther ? candidates : suggested).length ? <div className="review-match-list" role="radiogroup" aria-label={`Matching transactions for ${item.title}`}><div className="review-match-columns" aria-hidden="true"><span></span><span>Transaction</span><span>Date</span><span>Status</span><span>Amount</span></div>{(findOther ? candidates : suggested).map((entry) => <label className={`review-match-option${selectedMatch === entry ? ' is-selected' : ''}`} key={entry.id}><input type="radio" name={`match-${item.id}`} checked={selectedMatch === entry} onChange={() => onChange({ matchId:String(entry.id), mode:'match' })} /><span className="review-match-name">{entry.title}{entry.direction === 'transfer' && <small>Transfer</small>}</span><span>{entry.date}</span><span className="review-match-status">{entry.status}</span><span className="review-match-amount">{formatCurrency(entry.amount)}</span></label>)}</div> : <p className="review-no-matches">No matching transactions found.</p>}
         </div>
       </>}
     </div></td></tr>}
@@ -121,7 +114,7 @@ function ReviewHistory({ title, items, columns, cellsFor, empty }) {
   </details>;
 }
 
-export default function PlaidReview({ items, accounts, transactions, categories, accountFilter, onAccountFilterChange, onPlaidChange, onLedgerChange, onEditAccount, onEditTransaction, onAddCategory, groups, canRefresh, onRefresh }) {
+export default function PlaidReview({ items, accounts, transactions, recurringRules, recurringOverrides, categories, accountFilter, onAccountFilterChange, onPlaidChange, onLedgerChange, onEditAccount, onEditTransaction, onAddCategory, groups, canRefresh, onRefresh }) {
   const { confirm, notifyUndo } = useActionFeedback();
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
@@ -133,6 +126,9 @@ export default function PlaidReview({ items, accounts, transactions, categories,
   const ignored = items.filter((item) => item.workflow === 'ignored');
   const resolved = items.filter((item) => item.workflow === 'matched' && (accountFilter === 'all' || item.accountId === Number(accountFilter)));
   const selectedItems = visible.filter((item) => selected.includes(item.id));
+  const recurringMatches = useMemo(() => recurringMatchCandidates(items, { accounts, transactions, recurringRules, recurringOverrides }),
+    [items, accounts, transactions, recurringRules, recurringOverrides]);
+  const reviewContext = { items, transactions, categories, drafts, accounts, recurringMatches };
   const ledgerById = new Map(transactions.map((transaction) => [transaction.id, transaction]));
   const accountName = (item) => accounts.find((account) => account.id === item.accountId)?.name || 'Unmapped';
   function sortBy(key) { setSort((current) => ({ key, direction:current.key === key && current.direction === 'asc' ? 'desc' : 'asc' })); }
@@ -163,7 +159,7 @@ export default function PlaidReview({ items, accounts, transactions, categories,
   async function resolveSelected() {
     setBusy(true); setError(''); setNotice('');
     const completed = []; const problems = [];
-    const planned = planBulkReviews(selectedItems.map((item) => ({ item, account:accounts.find((entry) => entry.id === item.accountId), decision:decisionFor(item, items, transactions, categories, drafts, accounts) })), categories);
+    const planned = planBulkReviews(selectedItems.map((item) => ({ item, account:accounts.find((entry) => entry.id === item.accountId), decision:decisionFor(item, reviewContext) })), categories);
     for (const { item, payload, error:planError } of planned) {
       if (planError) problems.push(`${item.title}: ${planError}`);
       if (payload) {
@@ -262,7 +258,7 @@ export default function PlaidReview({ items, accounts, transactions, categories,
           <th scope="col" aria-sort={sort.key === 'account' ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>{sortHeader('account', 'Account')}</th>
           <th scope="col" className="review-amount">Amount</th><th scope="col">Review method</th><th scope="col">Actions</th>
         </tr></thead>
-        <tbody role="rowgroup">{visible.map((item) => <ReviewItem key={item.id} item={item} linkedEntry={ledgerById.get(item.matchedTransactionId)} accounts={accounts} categories={categories} busy={busy} onResolve={resolve} onEditAccount={onEditAccount} onAddCategory={(item, name) => { setCategoryType(item.direction); setCategoryGroup(''); setNewCategory({ item, name }); }} decision={decisionFor(item, items, transactions, categories, drafts, accounts)} onChange={(patch) => change(item, patch)} selected={selected.includes(item.id)} onSelect={(checked) => setSelected((current) => checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />)}</tbody>
+        <tbody role="rowgroup">{visible.map((item) => <ReviewItem key={item.id} item={item} linkedEntry={ledgerById.get(item.matchedTransactionId)} accounts={accounts} categories={categories} busy={busy} onResolve={resolve} onEditAccount={onEditAccount} onAddCategory={(item, name) => { setCategoryType(item.direction); setCategoryGroup(''); setNewCategory({ item, name }); }} decision={decisionFor(item, reviewContext)} onChange={(patch) => change(item, patch)} selected={selected.includes(item.id)} onSelect={(checked) => setSelected((current) => checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />)}</tbody>
       </table>
     </div> : <div className="empty-state">{reviews.length ? 'No transactions match your search.' : 'No Plaid transactions need review.'}</div>}
     <ReviewHistory title="Matched and posted transactions" items={resolved} columns={['Date', 'Bank description', 'Ledger transaction', 'Account', 'Amount', 'Actions']} empty="No matched or posted transactions for this account." cellsFor={(item) => {

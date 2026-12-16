@@ -215,7 +215,7 @@ function getNextOccurrence(dayKey, rule) {
   return addMonths(dayKey, rule.frequencyInterval, preferredDay);
 }
 
-function expandRecurringRules(recurringRules, recurringOverrides, transactions, endDate) {
+export function expandRecurringRules(recurringRules, recurringOverrides, transactions, endDate, startDate = '') {
   const overrideMap = createOverrideMap(recurringOverrides);
   const manualMatchSet = buildManualMatchSet(transactions);
   const generated = [];
@@ -233,7 +233,7 @@ function expandRecurringRules(recurringRules, recurringOverrides, transactions, 
 
       const overrideKey = `${rule.id}:${occurrenceDate}`;
       const override = overrideMap.get(overrideKey);
-      if (!override || override.action !== 'skip') {
+      if (occurrenceDate >= startDate && override?.action !== 'skip') {
         const occurrence = {
           id: `generated-${rule.id}-${occurrenceDate}`,
           date: occurrenceDate,

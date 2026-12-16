@@ -1,3 +1,5 @@
+import { matchPayload } from './plaidMatching.js';
+
 export function planBulkReviews(planned, categories) {
   const matchCounts = new Map();
   for (const { decision } of planned) if (decision.mode === 'match' && decision.matchId) matchCounts.set(decision.matchId, (matchCounts.get(decision.matchId) || 0) + 1);
@@ -8,9 +10,10 @@ export function planBulkReviews(planned, categories) {
     else if (decision.mode !== 'match' && account?.openingBalanceDate && item.date < account.openingBalanceDate) error = `Dated before this account's opening balance (${account.openingBalanceDate}). Edit the account's opening date and balance first.`;
     else if (item.workflow !== 'review' || item.matchedTransactionId) error = 'Review this changed or removed item individually.';
     else if (decision.mode === 'match') {
-      if (!decision.matchId || !decision.candidates.some((entry) => entry.id === Number(decision.matchId))) error = 'Choose a matching transaction.';
+      const match = decision.candidates.find((entry) => String(entry.id) === decision.matchId);
+      if (!match) error = 'Choose a matching transaction.';
       else if (matchCounts.get(decision.matchId) > 1) error = 'More than one selected item points to the same match.';
-      else payload = { action:'match', transactionId:Number(decision.matchId) };
+      else payload = matchPayload(match);
     } else if (decision.mode === 'transfer') {
       if (!decision.otherAccount) error = 'Select a transfer account.';
       else payload = { action:'transfer', otherAccountId:Number(decision.otherAccount), title };
