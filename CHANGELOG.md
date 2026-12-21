@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.12.0
+
+- Import Apple Card transaction CSV exports from Ledger batch entry. Map purchases, card credits, and payments to ledger directions, preserve Apple categories, and use the configured card payment account for payment transfers.
+- Count categorized transfers as expense activity in the matching budget category. Transfers categorized as Transfer and transfers involving a credit-card account remain outside category budgets.
+
 ## 1.11.2
 
 - Match Plaid charges to projected recurring transactions directly in Review, individually or in bulk. Matching saves the scheduled occurrence once and preserves its category and notes.
