@@ -17,6 +17,7 @@ dist-ssr
 data
 /migration-backups/
 /tmp/plaid-sandbox/
+/tmp/cashmap-review-disposable.json
 /tmp/plaid-ai-toolkit/
 /tmp/actual-reference/
 *.sqlite

@@ -21,7 +21,7 @@ In **Transactions → Review**, select **Match** to link a bank item to a schedu
 
 Matching keeps the scheduled date, category and notes. A pending charge stays projected until it clears. A posted charge uses the bank date as its clearing date.
 
-In Ledger batch entry, upload an Apple Card transaction CSV export to add its activity. CashMap detects Apple’s export format, lets you choose the credit-card account, preserves the exported categories, and uses that card’s configured payment account for payment rows. Purchases and credits are imported as card activity; rows with a clearing date are marked cleared.
+In **Transactions → Review**, choose **Import file** to open the Excel or CSV importer. Standard CashMap imports require account names that match the app. Apple Card CSV exports are detected automatically; choose the card account, then review and match or post each row. Apple categories are preserved, the card’s configured payment account is used for payment rows, and rows with a clearing date are marked cleared. Staged file rows stay in that browser’s queue for the active household until reviewed.
 
 ## Plaid Production readiness
 

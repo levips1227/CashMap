@@ -412,6 +412,7 @@ html { scrollbar-gutter: stable; }
 .accounts-page-nav button { flex: 0 1 auto; }
 .workspace-main .review-panel { margin-top: 0; }
 .workspace-main .review-panel .panel-head { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem 1rem; }
+.review-header-actions { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:.25rem .75rem; }
 .review-refresh { min-height: 44px; font-size: .85rem; text-align: left; }
 .review-posted-change { padding-block: .25rem; }
 .review-panel .budget-help { margin-bottom: 0; }

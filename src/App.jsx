@@ -10,6 +10,7 @@ import {
   YAxis,
 } from 'recharts';
 import { budgetApi } from './api';
+import { buildImportedTransactionsFromWorkbook } from './transactionImport';
 import { matchesLedgerScope, matchesLedgerSearch } from './ledgerScope';
 import {
   addDays,
@@ -315,207 +316,6 @@ function getMeaningfulBatchTransactionRows(rows) {
   return rows
     .map((row, index) => ({ row, index }))
     .filter(({ row }) => isBatchTransactionRowMeaningful(row));
-}
-
-function normalizeImportHeader(value) {
-  return String(value || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
-}
-
-function normalizeImportDate(value) {
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return value.toISOString().slice(0, 10);
-  }
-
-  const text = String(value || '').trim();
-  if (!text) {
-    throw new Error('Date is required.');
-  }
-
-  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
-    return text;
-  }
-
-  const slashMatch = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
-  if (slashMatch) {
-    const [, monthText, dayText, yearText] = slashMatch;
-    const year = yearText.length === 2 ? `20${yearText}` : yearText;
-    const month = monthText.padStart(2, '0');
-    const day = dayText.padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  const parsed = new Date(text);
-  if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toISOString().slice(0, 10);
-  }
-
-  throw new Error(`Could not read date "${text}". Use YYYY-MM-DD.`);
-}
-
-function normalizeImportDirection(value) {
-  const direction = String(value || '').trim().toLowerCase();
-  if (['income', 'expense', 'transfer'].includes(direction)) {
-    return direction;
-  }
-  throw new Error(`Direction must be income, expense, or transfer. Received "${value}".`);
-}
-
-function normalizeImportStatus(value) {
-  const status = String(value || '').trim().toLowerCase();
-  if (!status) return 'actual';
-  if (['projected', 'actual', 'cleared'].includes(status)) {
-    return status;
-  }
-  throw new Error(`Status must be projected, actual, or cleared. Received "${value}".`);
-}
-
-function normalizeImportAmount(value) {
-  if (value === '' || value === null || value === undefined) {
-    throw new Error('Amount is required.');
-  }
-  const amount = Number(value);
-  if (!Number.isFinite(amount) || amount < 0) {
-    throw new Error(`Amount must be a positive number. Received "${value}".`);
-  }
-  return amount;
-}
-
-async function buildImportedTransactionsFromWorkbook(file, accounts) {
-  const XLSX = await import('xlsx');
-  const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
-  const sheetName = workbook.SheetNames.find((name) => normalizeImportHeader(name) === 'transactions') || workbook.SheetNames[0];
-  if (!sheetName) {
-    throw new Error('No worksheet found in the uploaded workbook.');
-  }
-
-  const rawRows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '', raw: false });
-  if (!rawRows.length) {
-    throw new Error('The workbook does not contain any transaction rows to import.');
-  }
-
-  const accountLookup = new Map(accounts.map((account) => [account.name.trim().toLowerCase(), account]));
-  const importedTransactions = [];
-
-  rawRows.forEach((rawRow, index) => {
-    const rowNumber = index + 2;
-    const row = Object.fromEntries(
-      Object.entries(rawRow).map(([key, value]) => [normalizeImportHeader(key), value]),
-    );
-
-    const title = String(row.title || '').trim();
-    const category = String(row.category || '').trim();
-    const notes = String(row.notes || '').trim();
-
-    if (!title && !row.amount && !category && !notes) {
-      return;
-    }
-
-    if (!title) {
-      throw new Error(`Import row ${rowNumber}: title is required.`);
-    }
-
-    const direction = normalizeImportDirection(row.direction);
-    const status = normalizeImportStatus(row.status);
-    const sourceAccountName = String(row.account || row.source_account || '').trim().toLowerCase();
-    if (!sourceAccountName) {
-      throw new Error(`Import row ${rowNumber}: account is required.`);
-    }
-
-    const sourceAccount = accountLookup.get(sourceAccountName);
-    if (!sourceAccount) {
-      throw new Error(`Import row ${rowNumber}: account "${row.account}" does not match an existing account name in the app.`);
-    }
-
-    let destinationAccount = null;
-    const destinationName = String(row.to_account || row.destination_account || '').trim().toLowerCase();
-    if (direction === 'transfer') {
-      if (!destinationName) {
-        throw new Error(`Import row ${rowNumber}: to_account is required for transfer rows.`);
-      }
-      destinationAccount = accountLookup.get(destinationName);
-      if (!destinationAccount) {
-        throw new Error(`Import row ${rowNumber}: to_account "${row.to_account}" does not match an existing account name in the app.`);
-      }
-      if (destinationAccount.id === sourceAccount.id) {
-        throw new Error(`Import row ${rowNumber}: transfer source and destination must be different.`);
-      }
-    }
-
-    importedTransactions.push({
-      date: normalizeImportDate(row.date),
-      title,
-      direction,
-      status,
-      amount: normalizeImportAmount(row.amount),
-      accountId: sourceAccount.id,
-      toAccountId: destinationAccount?.id ?? null,
-      category,
-      notes,
-    });
-  });
-
-  if (!importedTransactions.length) {
-    throw new Error('The workbook only contained blank rows. Add transactions below the header row and try again.');
-  }
-
-  return importedTransactions;
-}
-
-async function isAppleCardExportFile(file) {
-  if (!file || !/\.csv$/i.test(file.name)) return false;
-  const XLSX = await import('xlsx');
-  const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-  const sheetName = workbook.SheetNames[0];
-  if (!sheetName) return false;
-  const [headerRow] = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: '', raw: false });
-  const headers = new Set((headerRow || []).map(normalizeImportHeader));
-  return ['transaction_date', 'description', 'merchant', 'category', 'type', 'amount_usd'].every((header) => headers.has(header));
-}
-
-async function buildAppleCardTransactions(file, accounts, cardAccountId) {
-  const XLSX = await import('xlsx');
-  const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
-  const sheetName = workbook.SheetNames[0];
-  const rawRows = sheetName ? XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '', raw: false }) : [];
-  const cardAccount = accounts.find((account) => account.id === Number(cardAccountId));
-  if (!cardAccount || cardAccount.trackingType !== 'credit') {
-    throw new Error('Choose the Apple Card credit account to import these transactions into.');
-  }
-  if (!rawRows.length) throw new Error('The Apple Card export does not contain any transaction rows.');
-
-  const paymentAccount = accounts.find((account) => account.id === Number(cardAccount.creditDetails?.paymentAccountId));
-  return rawRows.map((rawRow, index) => {
-    const row = Object.fromEntries(Object.entries(rawRow).map(([key, value]) => [normalizeImportHeader(key), value]));
-    const type = String(row.type || '').trim().toLowerCase();
-    const title = String(row.merchant || row.description || '').trim();
-    if (!title) throw new Error(`Apple Card row ${index + 2}: merchant or description is required.`);
-    const signedAmount = Number(String(row.amount_usd ?? '').replace(/[$,]/g, '').trim());
-    if (!Number.isFinite(signedAmount)) throw new Error(`Apple Card row ${index + 2}: amount is missing or invalid.`);
-    const amount = Math.abs(signedAmount);
-    const date = normalizeImportDate(row.transaction_date);
-    const category = String(row.category || '').trim();
-    const clearingDate = String(row.clearing_date || '').trim();
-    const isPayment = type === 'payment';
-    if (isPayment && !paymentAccount) {
-      throw new Error(`Apple Card row ${index + 2} is a payment, but the Apple Card account has no valid payment account configured.`);
-    }
-    const isCredit = /^(credit|refund|cashback|cash back|daily cash)$/.test(type);
-    return {
-      date,
-      title,
-      direction: isPayment ? 'transfer' : isCredit ? 'income' : 'expense',
-      status: clearingDate ? 'cleared' : 'actual',
-      amount,
-      accountId: isPayment ? paymentAccount.id : cardAccount.id,
-      toAccountId: isPayment ? cardAccount.id : null,
-      category: category || (isPayment ? 'Transfer' : 'Uncategorized'),
-      notes: [row.purchased_by ? `Purchased by: ${String(row.purchased_by).trim()}` : '', clearingDate ? `Clearing date: ${normalizeImportDate(clearingDate)}` : ''].filter(Boolean).join(' · '),
-    };
-  });
 }
 
 function buildTransactionPayload(draft) {
@@ -1313,9 +1113,6 @@ export default function App() {
   const [batchTransactionRows, setBatchTransactionRows] = useState(() => getDefaultBatchTransactionRows());
   const [transactionImportFile, setTransactionImportFile] = useState(null);
   const [transactionImportInputKey, setTransactionImportInputKey] = useState(0);
-  const [transactionImportIsAppleCard, setTransactionImportIsAppleCard] = useState(false);
-  const [transactionImportAccountId, setTransactionImportAccountId] = useState('');
-  const [transactionImportDetecting, setTransactionImportDetecting] = useState(false);
   const [editingTransactionId, setEditingTransactionId] = useState(null);
   const [ledgerSort, setLedgerSort] = useState(() => initialPosition.current.ledgerSort || { key: 'date', direction: 'asc' });
   const [selectedLedgerEntryIds, setSelectedLedgerEntryIds] = useState([]);
@@ -2630,31 +2427,7 @@ export default function App() {
 
   function resetTransactionImport() {
     setTransactionImportFile(null);
-    setTransactionImportIsAppleCard(false);
-    setTransactionImportAccountId('');
-    setTransactionImportDetecting(false);
     setTransactionImportInputKey((current) => current + 1);
-  }
-
-  async function selectTransactionImportFile(file) {
-    setTransactionImportFile(file);
-    setTransactionImportIsAppleCard(false);
-    setTransactionImportAccountId('');
-    setTransactionImportDetecting(Boolean(file));
-    if (!file) return;
-    try {
-      const isAppleCard = await isAppleCardExportFile(file);
-      setTransactionImportIsAppleCard(isAppleCard);
-      if (isAppleCard) {
-        const likelyCard = ledgerAccounts.find((account) => account.trackingType === 'credit' && /apple\s*card/i.test(account.name))
-          || (ledgerAccounts.filter((account) => account.trackingType === 'credit').length === 1 ? ledgerAccounts.find((account) => account.trackingType === 'credit') : null);
-        if (likelyCard) setTransactionImportAccountId(String(likelyCard.id));
-      }
-    } catch (error) {
-      setFailure(error);
-    } finally {
-      setTransactionImportDetecting(false);
-    }
   }
 
   function resetRuleEditor() {
@@ -2902,9 +2675,7 @@ export default function App() {
 
     setBusy(true);
     try {
-      const importedTransactions = transactionImportIsAppleCard
-        ? await buildAppleCardTransactions(transactionImportFile, ledgerAccounts, transactionImportAccountId)
-        : await buildImportedTransactionsFromWorkbook(transactionImportFile, ledgerAccounts);
+      const importedTransactions = await buildImportedTransactionsFromWorkbook(transactionImportFile, ledgerAccounts);
       const response = await budgetApi.createTransactionsBatch(importedTransactions);
       setSuccess(`${response.transactions.length} transactions imported from ${transactionImportFile.name}.`);
       resetTransactionImport();
@@ -4022,7 +3793,7 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} recurringRules={data.recurringRules} recurringOverrides={data.recurringOverrides} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} canRefresh={canRefreshPlaid} onRefresh={refreshReviewTransactions} />}
+      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} householdId={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} recurringRules={data.recurringRules} recurringOverrides={data.recurringOverrides} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} canRefresh={canRefreshPlaid} onRefresh={refreshReviewTransactions} />}
       {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && simplefinReviewCount > 0 && <section className="panel">{(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review' && (reviewAccountFilter === 'all' || Number(item.accountId) === Number(reviewAccountFilter))).map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}</section>}
       {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" className="accounts-page-nav" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
 
@@ -4063,7 +3834,7 @@ export default function App() {
                   <div className="import-copy">
                     <strong>Import from Excel or CSV</strong>
                     <span>
-                      Standard files use account names from the app. Apple Card exports are detected and mapped automatically.
+                      Standard files need account names matching the app. Upload Apple Card exports in Transactions → Review.
                     </span>
                     <a className="link-button" href="/budget-transaction-import-template.xlsx" download>
                       Download import template
@@ -4074,22 +3845,10 @@ export default function App() {
                       key={transactionImportInputKey}
                       type="file"
                       accept=".xlsx,.xls,.csv"
-                      onChange={(event) => selectTransactionImportFile(event.target.files?.[0] || null)}
+                      onChange={(event) => setTransactionImportFile(event.target.files?.[0] || null)}
                     />
-                    {transactionImportIsAppleCard ? (
-                      <label className="field">
-                        <span className="field-label">Apple Card account</span>
-                        <select value={transactionImportAccountId} onChange={(event) => setTransactionImportAccountId(event.target.value)}>
-                          <option value="">Select Apple Card account</option>
-                          {ledgerAccounts.filter((account) => account.trackingType === 'credit').map((account) => (
-                            <option key={account.id} value={account.id}>{account.name}</option>
-                          ))}
-                        </select>
-                        <small className="field-hint">Purchases and credits use this card. Payments use its configured payment account.</small>
-                      </label>
-                    ) : null}
                     <div className="form-actions">
-                      <button type="button" className="primary-button" disabled={busy || transactionImportDetecting || !transactionImportFile || (transactionImportIsAppleCard && !transactionImportAccountId)} onClick={importTransactionsFromWorkbook}>
+                      <button type="button" className="primary-button" disabled={busy || !transactionImportFile} onClick={importTransactionsFromWorkbook}>
                         {transactionImportFile ? `Import ${transactionImportFile.name}` : 'Import file'}
                       </button>
                       {transactionImportFile ? (

@@ -8,6 +8,8 @@ import { matchPayload, suggestMatches } from './plaidMatching';
 import { planBulkReviews } from './plaidBulkReview';
 import { filterAndSortReviews } from './reviewList';
 import { useActionFeedback } from './useActionFeedback';
+import { isAppleCardCsv, parseAppleCardCsv } from '../appleCardCsv';
+import { buildImportedTransactionsFromWorkbook } from '../transactionImport';
 
 function decisionFor(item, { items, transactions, categories, drafts, accounts, recurringMatches }) {
   const candidates = transactions.filter((entry) => matchesBankItem(entry, item) && !entry.bankExternalId && !items.some((other) => other.id !== item.id && other.matchedTransactionId === entry.id && other.externalAccountId === item.externalAccountId && other.workflow === 'matched'));
@@ -18,7 +20,12 @@ function decisionFor(item, { items, transactions, categories, drafts, accounts, 
   const isCardCredit = item.direction === 'income' && accounts.some((account) => account.id === item.accountId && account.trackingType === 'credit');
   const creditSuggestion = isCardCredit ? suggestCreditAllocation(item, transactions, items) : { allocation:'', source:'' };
   const creditAllocation = draft.creditAllocation ?? (creditSuggestion.source === 'Conflicting history' ? '' : creditSuggestion.allocation || 'previous');
-  return { candidates, suggested, suggestion: draft.categoryEdited ? { category:'', source:'' } : suggestion, mode: draft.mode ?? (suggested.length ? 'match' : 'category'), category: draft.category ?? suggestion.category, matchId: draft.matchId ?? confidentMatch, otherAccount: draft.otherAccount || '', title: draft.title ?? item.title, isCardCredit, creditAllocation, creditSuggestion: draft.creditAllocationEdited ? { allocation:'', source:'' } : creditSuggestion };
+  const isFileImport = ['apple-card-csv', 'file-import'].includes(item.importSource);
+  const appleCategory = isFileImport && categories.includes(item.category) ? item.category : '';
+  const defaultReviewMode = isFileImport
+    ? item.direction === 'transfer' && item.toAccountId ? 'transfer' : 'category'
+    : suggested.length ? 'match' : 'category';
+  return { candidates, suggested, suggestion: draft.categoryEdited ? { category:'', source:'' } : suggestion, mode: draft.mode ?? defaultReviewMode, category: draft.category ?? appleCategory ?? suggestion.category, matchId: draft.matchId ?? confidentMatch, otherAccount: draft.otherAccount || (isFileImport && item.toAccountId ? String(item.toAccountId) : ''), title: draft.title ?? item.title, isCardCredit, creditAllocation, creditSuggestion: draft.creditAllocationEdited ? { allocation:'', source:'' } : creditSuggestion };
 }
 
 function BulkEditDialog({ count, categories, onApply, onClose }) {
@@ -63,8 +70,8 @@ function ReviewItem({ item, accounts, categories, busy, onResolve, decision, onC
       <td role="cell" className="review-selection"><label><input type="checkbox" aria-label={`Select ${item.title} ${item.date}`} disabled={busy} checked={selected} onChange={(event) => onSelect(event.target.checked)} /></label></td>
       <td role="cell" className="review-date">{postedChange ? item.date : <button type="button" className="review-row-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '\u25be' : '\u25b8'} {item.date}</button>}</td>
       <td role="cell" className="review-description">{postedChange ? <><strong>{linkedEntry?.title || item.title}</strong>{linkedEntry?.title && linkedEntry.title !== item.title && <small>Bank: {item.title}</small>}</> : <><input className="review-name-input" aria-label={`Name for ${item.title}`} value={title} onChange={(event) => onChange({ title: event.target.value })} />{(title !== item.title || item.title.length > 28) && <small className="review-bank-name">Bank: {item.title}</small>}</>}</td>
-      <td role="cell" className="review-account">{account?.name || 'Map account first'}<small className="review-bank-status">{item.pending ? 'Pending' : 'Posted'}{item.workflow === 'changed' ? ' · Changed at bank' : item.workflow === 'removed-linked' ? ' · Removed at bank' : ''}</small>{openingConflict && <><small>Before account opening date {account.openingBalanceDate}</small><button type="button" className="link-button" onClick={() => onEditAccount(account)}>Edit opening balance</button></>}</td>
-      <td role="cell" className="review-amount"><span className={`review-signed-amount ${item.direction}`}>{item.direction === 'expense' ? '−' : '+'}{formatCurrency(item.amount)}</span></td>
+      <td role="cell" className="review-account">{account?.name || 'Map account first'}{item.direction === 'transfer' && item.toAccountId ? ` → ${accounts.find((entry) => entry.id === item.toAccountId)?.name || 'Destination'}` : ''}<small className="review-bank-status">{item.importSource ? 'File import' : item.pending ? 'Pending' : 'Posted'}{item.workflow === 'changed' ? ' · Changed at bank' : item.workflow === 'removed-linked' ? ' · Removed at bank' : ''}</small>{openingConflict && <><small>Before account opening date {account.openingBalanceDate}</small><button type="button" className="link-button" onClick={() => onEditAccount(account)}>Edit opening balance</button></>}</td>
+      <td role="cell" className="review-amount"><span className={`review-signed-amount ${item.direction}`}>{item.direction === 'expense' ? '−' : item.direction === 'transfer' ? '↔' : '+'}{formatCurrency(item.amount)}</span></td>
       <td role="cell" className="review-choice">
         {postedChange ? <div className="review-posted-change">
           <strong>Update linked entry</strong>
@@ -114,26 +121,137 @@ function ReviewHistory({ title, items, columns, cellsFor, empty }) {
   </details>;
 }
 
-export default function PlaidReview({ items, accounts, transactions, recurringRules, recurringOverrides, categories, accountFilter, onAccountFilterChange, onPlaidChange, onLedgerChange, onEditAccount, onEditTransaction, onAddCategory, groups, canRefresh, onRefresh }) {
+function ReviewImportDialog({ file, format, accountId, accounts, error, busy, onFileChange, onAccountChange, onImport, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => { const dialog = ref.current; dialog.showModal(); return () => dialog.close(); }, []);
+  return <dialog ref={ref} className="transaction-dialog" aria-labelledby="review-import-title" onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <section className="panel">
+      <div className="panel-head"><div><div className="kicker">Review import</div><h2 id="review-import-title">Import transactions</h2></div><button type="button" className="soft-button" onClick={onClose}>Close</button></div>
+      <p className="budget-help">Choose an Excel or CSV file. Imported rows are staged here so you can review them before they reach the ledger.</p>
+      <label className="field"><span className="field-label">Transaction file</span><input type="file" accept=".xlsx,.xls,.csv" onChange={(event) => onFileChange(event.target.files?.[0] || null)} /></label>
+      {format === 'apple-card' && <label className="field"><span className="field-label">Apple Card account</span><select value={accountId} onChange={(event) => onAccountChange(event.target.value)}><option value="">Select Apple Card account</option>{accounts.filter((account) => account.trackingType === 'credit').map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select><small className="field-hint">Purchases and credits use this account. Payments use its configured payment account.</small></label>}
+      {format === 'standard' && <p className="field-hint">Standard files need account names matching the accounts already in CashMap. The import template is available in Ledger batch entry.</p>}
+      {error && <p className="banner error" role="alert">{error}</p>}
+      <div className="form-actions"><button type="button" className="primary-button" disabled={busy || !file || (format === 'apple-card' && !accountId)} onClick={onImport}>{busy ? 'Adding to review…' : 'Add to review'}</button><button type="button" className="soft-button" onClick={onClose}>Cancel</button></div>
+    </section>
+  </dialog>;
+}
+
+export default function PlaidReview({ householdId, items, accounts, transactions, recurringRules, recurringOverrides, categories, accountFilter, onAccountFilterChange, onPlaidChange, onLedgerChange, onEditAccount, onEditTransaction, onAddCategory, groups, canRefresh, onRefresh }) {
   const { confirm, notifyUndo } = useActionFeedback();
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState(''); const [selected, setSelected] = useState([]); const [drafts, setDrafts] = useState({}); const [editOpen, setEditOpen] = useState(false);
   const [newCategory, setNewCategory] = useState(null); const [categoryType, setCategoryType] = useState('expense'); const [categoryGroup, setCategoryGroup] = useState('');
   const [sort, setSort] = useState({ key:'date', direction:'desc' });
-  const reviews = items.filter((item) => ['review', 'changed', 'removed-linked'].includes(item.workflow));
+  const [importOpen, setImportOpen] = useState(false); const [importFile, setImportFile] = useState(null); const [importFormat, setImportFormat] = useState(''); const [importAccountId, setImportAccountId] = useState(''); const [detectingFile, setDetectingFile] = useState(false); const [importingFile, setImportingFile] = useState(false); const [importError, setImportError] = useState('');
+  const fileStorageKey = `cashmap.file-review.${householdId}`;
+  const [fileItems, setFileItems] = useState(() => {
+    try {
+      const current = localStorage.getItem(fileStorageKey);
+      const migrated = current || localStorage.getItem(`cashmap.apple-card-review.${householdId}`) || '[]';
+      const saved = JSON.parse(migrated);
+      return Array.isArray(saved) ? saved : [];
+    } catch { return []; }
+  });
+  useEffect(() => { try { localStorage.setItem(fileStorageKey, JSON.stringify(fileItems)); } catch { /* Browser-local review history is optional. */ } }, [fileItems, fileStorageKey]);
+  const allItems = useMemo(() => [...items, ...fileItems], [items, fileItems]);
+  const isFileItem = (item) => ['apple-card-csv', 'file-import'].includes(item.importSource);
+  const reviews = allItems.filter((item) => ['review', 'changed', 'removed-linked'].includes(item.workflow));
   const visible = filterAndSortReviews(reviews, accounts, { search, accountFilter, sortKey:sort.key, sortDirection:sort.direction });
-  const ignored = items.filter((item) => item.workflow === 'ignored');
-  const resolved = items.filter((item) => item.workflow === 'matched' && (accountFilter === 'all' || item.accountId === Number(accountFilter)));
+  const ignored = allItems.filter((item) => item.workflow === 'ignored');
+  const resolved = allItems.filter((item) => item.workflow === 'matched' && (accountFilter === 'all' || item.accountId === Number(accountFilter) || item.toAccountId === Number(accountFilter)));
   const selectedItems = visible.filter((item) => selected.includes(item.id));
-  const recurringMatches = useMemo(() => recurringMatchCandidates(items, { accounts, transactions, recurringRules, recurringOverrides }),
-    [items, accounts, transactions, recurringRules, recurringOverrides]);
-  const reviewContext = { items, transactions, categories, drafts, accounts, recurringMatches };
+  const recurringMatches = useMemo(() => recurringMatchCandidates(allItems, { accounts, transactions, recurringRules, recurringOverrides }),
+    [allItems, accounts, transactions, recurringRules, recurringOverrides]);
+  const reviewContext = { items:allItems, transactions, categories, drafts, accounts, recurringMatches };
   const ledgerById = new Map(transactions.map((transaction) => [transaction.id, transaction]));
   const accountName = (item) => accounts.find((account) => account.id === item.accountId)?.name || 'Unmapped';
   function sortBy(key) { setSort((current) => ({ key, direction:current.key === key && current.direction === 'asc' ? 'desc' : 'asc' })); }
   function sortHeader(key, label) { return <button type="button" className="review-sort" onClick={() => sortBy(key)}>{label} <span aria-hidden="true">{sort.key === key ? (sort.direction === 'asc' ? '▲' : '▼') : '↕'}</span></button>; }
   const change = (item, patch) => setDrafts((current) => ({ ...current, [item.id]: { ...current[item.id], ...patch } }));
+  function updateFileItem(id, patch) {
+    setFileItems((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
+  }
+  async function selectImportFile(file) {
+    setImportFile(file); setImportFormat(''); setImportAccountId(''); setImportError('');
+    if (!file) return;
+    setDetectingFile(true);
+    try {
+      const appleCard = await isAppleCardCsv(file);
+      setImportFormat(appleCard ? 'apple-card' : 'standard');
+      if (appleCard) {
+        const likelyCard = accounts.find((account) => account.trackingType === 'credit' && /apple\s*card/i.test(account.name))
+          || (accounts.filter((account) => account.trackingType === 'credit').length === 1 ? accounts.find((account) => account.trackingType === 'credit') : null);
+        if (likelyCard) setImportAccountId(String(likelyCard.id));
+      }
+    } catch (err) { setImportError(err.message || 'Could not read the selected file.'); }
+    finally { setDetectingFile(false); }
+  }
+  async function stageImportFile() {
+    if (!importFile || !importFormat || (importFormat === 'apple-card' && !importAccountId)) return;
+    setImportingFile(true); setImportError(''); setError(''); setNotice('');
+    try {
+      const parsed = importFormat === 'apple-card'
+        ? await parseAppleCardCsv(importFile, accounts, importAccountId)
+        : await buildImportedTransactionsFromWorkbook(importFile, accounts);
+      const fingerprint = (item) => [item.date, String(item.title || '').trim().toLowerCase(), item.direction, Number(item.amount).toFixed(2), item.accountId, item.toAccountId || '', String(item.category || '').trim().toLowerCase()].join('|');
+      const existing = new Set(fileItems.map(fingerprint));
+      const additions = parsed.filter((item) => !existing.has(fingerprint(item)));
+      const skipped = parsed.length - additions.length;
+      if (!additions.length) {
+        setNotice(`No new transactions to add. All ${skipped} row${skipped === 1 ? ' was' : 's were'} already in this browser’s review history.`);
+        return;
+      }
+      const createdAt = Date.now();
+      const staged = additions.map((transaction, index) => ({
+        ...transaction,
+        id: `file-${householdId}-${createdAt}-${index}`,
+        connectionId: null,
+        externalAccountId: `${importFormat}-${transaction.accountId}`,
+        importSource: importFormat === 'apple-card' ? 'apple-card-csv' : 'file-import',
+        importStatus: transaction.status,
+        pending: false,
+        workflow: 'review',
+      }));
+      setFileItems((current) => [...current, ...staged]);
+      setImportFile(null); setImportFormat(''); setImportAccountId(''); setImportOpen(false);
+      setNotice(`${staged.length} transaction${staged.length === 1 ? '' : 's'} added to review${skipped ? `; ${skipped} duplicate${skipped === 1 ? '' : 's'} skipped` : ''}. Nothing has been posted yet.`);
+      setSelected([]);
+    } catch (err) { setImportError(err.message || 'Could not stage the selected file.'); }
+    finally { setImportingFile(false); }
+  }
+  async function resolveFileItem(item, payload, { refreshLedger = true } = {}) {
+    if (payload.action === 'ignore') return updateFileItem(item.id, { workflow:'ignored' });
+    if (payload.action === 'restore' || payload.action === 'unmatch') return updateFileItem(item.id, { workflow:'review', matchedTransactionId:null, resolution:null });
+    if (payload.action === 'unpost') {
+      await budgetApi.deleteTransaction(item.matchedTransactionId);
+      updateFileItem(item.id, { workflow:'review', matchedTransactionId:null, resolution:null });
+      if (refreshLedger) await onLedgerChange();
+      return;
+    }
+    if (payload.action === 'match') {
+      updateFileItem(item.id, { workflow:'matched', matchedTransactionId:payload.transactionId || null, matchedOccurrenceKey:payload.occurrenceKey || null, resolution:'match' });
+      return;
+    }
+    const direction = payload.action === 'transfer' ? 'transfer' : item.direction;
+    const toAccountId = direction === 'transfer' ? Number(payload.otherAccountId || item.toAccountId) || null : null;
+    if (direction === 'transfer' && !toAccountId) throw new Error('Choose the destination account for this transfer.');
+    const response = await budgetApi.createTransaction({
+      date:item.date,
+      title:payload.title || item.title,
+      amount:item.amount,
+      direction,
+      status:item.importStatus || 'cleared',
+      accountId:item.accountId,
+      toAccountId,
+      category:payload.category || item.category,
+      notes:item.notes || '',
+      ...(payload.statementCreditAllocation ? { statementCreditAllocation:payload.statementCreditAllocation } : {}),
+    });
+    updateFileItem(item.id, { workflow:'matched', matchedTransactionId:response.transaction.id, resolution:direction === 'transfer' ? 'transfer' : 'create', title:payload.title || item.title, category:payload.category || item.category });
+    if (refreshLedger) await onLedgerChange();
+  }
   async function refreshTransactions() {
     setRefreshing(true); setBusy(true); setError(''); setNotice('');
     try {
@@ -148,6 +266,11 @@ export default function PlaidReview({ items, accounts, transactions, recurringRu
     if (payload.action === 'ignore') return ignoreItems([item]);
     setBusy(true); setError(''); setNotice('');
     try {
+      if (isFileItem(item)) {
+        await resolveFileItem(item, payload);
+        if (payload.action === 'create' || payload.action === 'transfer') setNotice('Transaction posted to the ledger.');
+        return;
+      }
       await budgetApi.resolvePlaidItem(item.connectionId, item.id, payload);
       onPlaidChange(await budgetApi.getPlaid());
       await onLedgerChange();
@@ -163,12 +286,16 @@ export default function PlaidReview({ items, accounts, transactions, recurringRu
     for (const { item, payload, error:planError } of planned) {
       if (planError) problems.push(`${item.title}: ${planError}`);
       if (payload) {
-        try { await budgetApi.resolvePlaidItem(item.connectionId, item.id, payload); completed.push(item.id); }
+        try {
+          if (isFileItem(item)) await resolveFileItem(item, payload, { refreshLedger:false });
+          else await budgetApi.resolvePlaidItem(item.connectionId, item.id, payload);
+          completed.push(item.id);
+        }
         catch (err) { problems.push(`${item.title}: ${err.message || 'Could not process.'} Check the review list before retrying.`); }
       }
     }
     setSelected((current) => current.filter((id) => !completed.includes(id)));
-    try { onPlaidChange(await budgetApi.getPlaid()); await onLedgerChange(); }
+    try { if (completed.some((id) => !String(id).startsWith('apple-'))) onPlaidChange(await budgetApi.getPlaid()); await onLedgerChange(); }
     catch { problems.push('Could not refresh the review list. Refresh before retrying.'); }
     if (completed.length) setNotice(`${completed.length} transaction${completed.length === 1 ? '' : 's'} matched or posted.`);
     if (problems.length) setError(problems.join(' '));
@@ -177,7 +304,7 @@ export default function PlaidReview({ items, accounts, transactions, recurringRu
   async function ignoreItems(toIgnore) {
     if (!toIgnore.length || busy) return;
     const linked = toIgnore.some((item) => item.workflow !== 'review' || item.matchedTransactionId);
-    const noun = toIgnore.length === 1 ? 'bank item' : 'bank items';
+    const noun = toIgnore.length === 1 ? 'transaction' : 'transactions';
     if (!await confirm({
       title: `Ignore ${toIgnore.length === 1 ? 'this' : 'these'} ${noun}?`,
       message: linked ? 'Linked ledger entries will stay in place. The selection will leave the review queue.' : 'Move the selection to Ignored. Undo will be available after the move.',
@@ -185,28 +312,38 @@ export default function PlaidReview({ items, accounts, transactions, recurringRu
       skipKey: linked ? undefined : 'bank-ignore',
     })) return;
     setBusy(true); setError(''); setNotice('');
-    const completed = []; const problems = [];
+    const completed = []; const localCompleted = []; const problems = [];
     for (const item of toIgnore) {
+      if (isFileItem(item)) {
+        updateFileItem(item.id, { workflow:'ignored' });
+        localCompleted.push(item.id);
+        continue;
+      }
       try {
-        const result = await budgetApi.resolvePlaidItem(item.connectionId, item.id, { action:'ignore', onlyUnlinked: !linked });
+        const result = await budgetApi.resolvePlaidItem(item.connectionId, item.id, { action:'ignore', onlyUnlinked: item.workflow === 'review' && !item.matchedTransactionId });
         completed.push({ connectionId: item.connectionId, id: item.id, updatedAt: result.updatedAt });
       }
       catch (err) { problems.push(`${item.title}: ${err.message || 'Could not ignore.'}`); }
     }
     const completedIds = new Set(completed.map(({ id }) => id));
-    setSelected((current) => current.filter((id) => !completedIds.has(id)));
-    try { onPlaidChange(await budgetApi.getPlaid()); await onLedgerChange(); }
+    setSelected((current) => current.filter((id) => !completedIds.has(id) && !localCompleted.includes(id)));
+    try { if (completed.length) onPlaidChange(await budgetApi.getPlaid()); await onLedgerChange(); }
     catch { problems.push('Could not refresh the review list. Refresh before retrying.'); }
     if (problems.length) setError(problems.join(' '));
     setBusy(false);
-    if (completed.length) {
+    if (completed.length || localCompleted.length) {
       const pending = new Set(completed);
-      notifyUndo(`${completed.length} bank ${completed.length === 1 ? 'item moved' : 'items moved'} to Ignored.`, async () => {
+      const localPending = new Set(localCompleted);
+      notifyUndo(`${completed.length + localCompleted.length} ${completed.length + localCompleted.length === 1 ? 'transaction moved' : 'transactions moved'} to Ignored.`, async () => {
         const failures = await Promise.allSettled([...pending].map(async (item) => {
           await budgetApi.resolvePlaidItem(item.connectionId, item.id, { action:'restore', expectedUpdatedAt: item.updatedAt });
           pending.delete(item);
         }));
-        onPlaidChange(await budgetApi.getPlaid());
+        if (pending.size || completed.length) onPlaidChange(await budgetApi.getPlaid());
+        if (localPending.size) {
+          setFileItems((current) => current.map((item) => localPending.has(item.id) ? { ...item, workflow:'review' } : item));
+          localPending.clear();
+        }
         await onLedgerChange();
         const failed = failures.find((result) => result.status === 'rejected');
         if (failed) throw failed.reason;
@@ -217,11 +354,13 @@ export default function PlaidReview({ items, accounts, transactions, recurringRu
     setDrafts((current) => { const next = { ...current }; for (const item of selectedItems) next[item.id] = { ...next[item.id], mode:'category', category, categoryEdited:true }; return next; });
     setEditOpen(false);
   }
-  return <section className="panel review-panel"><div className="panel-head"><h2>Review transactions</h2>
+  return <section className="panel review-panel"><div className="panel-head"><h2>Review transactions</h2><div className="review-header-actions">
+    <button type="button" className="link-button review-refresh" disabled={busy} onClick={() => { setImportFile(null); setImportFormat(''); setImportAccountId(''); setImportError(''); setImportOpen(true); }}>Import file</button>
     <button type="button" className="link-button review-refresh" disabled={busy || !canRefresh} onClick={refreshTransactions}
       title={canRefresh ? 'Check all mapped Plaid accounts' : 'Refresh requires an enabled, mapped Plaid connection and edit access'}>{refreshing ? 'Refreshing…' : 'Refresh transactions'}</button>
-  </div>
-    <p className="budget-help">Pending bank transactions stay projected until they clear.</p>
+    </div></div>
+    <p className="budget-help">Pending bank transactions stay projected until they clear. File imports remain here until you review and post or match them.</p>
+    {importOpen && <ReviewImportDialog file={importFile} format={importFormat} accountId={importAccountId} accounts={accounts} error={importError} busy={busy || detectingFile || importingFile} onFileChange={selectImportFile} onAccountChange={setImportAccountId} onImport={stageImportFile} onClose={() => setImportOpen(false)} />}
     {error && <p className="banner error" role="alert">{error}</p>}
     {notice && <p className="banner success" role="status">{notice}</p>}
     {newCategory && <ReviewCategoryDialog onClose={() => setNewCategory(null)}><section className="panel"><div className="panel-head"><h2>Add category</h2><button type="button" className="soft-button" onClick={() => setNewCategory(null)}>Close</button></div><form onSubmit={async (event) => { event.preventDefault(); const group = categoryType === 'income' ? 'Income' : (categoryGroup || groups.find((name) => name !== 'Income' && !name.startsWith('Income: ')) || 'Usual Expenses'); if (await onAddCategory(newCategory.name, group)) { change(newCategory.item, { category: newCategory.name, categoryEdited: true }); setNewCategory(null); } }}><label className="field"><span className="field-label">Name</span><input required value={newCategory.name} onChange={(event) => setNewCategory({ ...newCategory, name: event.target.value })} /></label><label className="field"><span className="field-label">Type</span><select value={categoryType} onChange={(event) => setCategoryType(event.target.value)}><option value="expense">Expense</option><option value="income">Income</option></select></label>{categoryType === 'expense' && <label className="field"><span className="field-label">Expense group</span><select value={categoryGroup} onChange={(event) => setCategoryGroup(event.target.value)}><option value="">Default group</option>{groups.filter((name) => name !== 'Income' && !name.startsWith('Income: ')).map((name) => <option key={name}>{name}</option>)}</select></label>}<div className="form-actions"><button className="primary-button" type="submit">Add category</button><button className="soft-button" type="button" onClick={() => setNewCategory(null)}>Cancel</button></div></form></section></ReviewCategoryDialog>}

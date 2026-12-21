@@ -5,6 +5,7 @@ import { build } from 'esbuild';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { filterAndSortReviews } from '../src/components/reviewList.js';
 const directory = await mkdtemp(path.resolve('tmp/plaid-review-test-'));
 try {
  const bundle = path.join(directory, 'review.mjs');
@@ -19,6 +20,8 @@ try {
  assert.match(html, /My entry/);
  assert.match(html, /Unmatch/);
  assert.match(html, /Refresh transactions/);
+ assert.match(html, />Import file</);
+ assert.equal(filterAndSortReviews([{ accountId:1, toAccountId:2, title:'Card payment', date:'2026-12-01' }], [{ id:1, name:'Checking' }, { id:2, name:'Apple Card' }], { accountFilter:'2' }).length, 1);
  const rule = { id:7, title:'Scheduled bill', amount:10, direction:'expense', accountId:1, startsOn:'2025-12-01', frequencyUnit:'month', frequencyInterval:1, status:'active' };
  const reviewBill = (transactions, recurringOverrides = []) => renderToStaticMarkup(React.createElement(Review, {
    items:[items[0]], accounts:[{id:1,name:'Checking'}], transactions, recurringRules:[rule], recurringOverrides,
@@ -43,6 +46,10 @@ try {
  assert.match(creditHtml, /Credit allocation for Platinum Resy Credit/);
  assert.match(creditHtml, /Suggested from credit history/);
  assert.match(creditHtml, /value="current" selected/);
+ const appleCsvItem = { id:'apple-1-1-0', importSource:'apple-card-csv', accountId:2, externalAccountId:'apple-card-2', date:'2026-12-15', title:'Apple Services', amount:26.55, direction:'expense', category:'Other', workflow:'review' };
+ const appleCsvHtml = renderToStaticMarkup(React.createElement(Review, { householdId:1, items:[appleCsvItem], accounts:[{ id:2, name:'Apple Card', trackingType:'credit' }], transactions:[], categories:['Other'], accountFilter:'all', groups:['Income','Expenses'], canRefresh:false }));
+ assert.match(appleCsvHtml, /File import/);
+ assert.match(appleCsvHtml, /Name for Apple Services/);
  const conflictHistory = [...creditHistory, { ...creditHistory[0], id:11, statementCreditAllocation:'previous', statementCreditAllocationExplicit:true }];
  const conflictHtml = renderToStaticMarkup(React.createElement(Review, { items:creditItems, accounts:[{id:2,name:'Card',trackingType:'credit'}], transactions:conflictHistory, categories:['Dining'], accountFilter:'all', groups:['Income','Expenses'] }));
  assert.match(conflictHtml, /Previous choices differ; choose a statement/);

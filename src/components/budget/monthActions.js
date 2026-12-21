@@ -7,7 +7,7 @@ function shiftMonth(monthKey, delta) {
 }
 
 // Actual's month menu applies the operation to categories in the target month.
-// CashMap averages cleared activity, excluding projections and transfers.
+// CashMap averages cleared activity, excluding projections.
 export function createMonthBudgetPayload({ rows, budgets, entries, month, action }) {
   const insight = (monthKey) => buildBudgetInsights({ budgets, entries, monthKey });
   const prior = insight(shiftMonth(month, -1));

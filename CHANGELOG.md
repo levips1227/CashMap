@@ -1,8 +1,12 @@
 # Changelog
 
+## 1.12.1
+
+- Put the Excel and CSV importer behind an Import file button in Transactions Review. Stage standard CashMap files and Apple Card exports for review before posting, while retaining the batch-entry importer.
+
 ## 1.12.0
 
-- Import Apple Card transaction CSV exports from Ledger batch entry. Map purchases, card credits, and payments to ledger directions, preserve Apple categories, and use the configured card payment account for payment transfers.
+- Add a compact Review import dialog for Excel and CSV files. Stage standard CashMap imports and Apple Card transaction exports for categorizing, matching, and posting. Preserve Apple categories and use the configured card payment account for payment transfers.
 - Count categorized transfers as expense activity in the matching budget category. Transfers categorized as Transfer and transfers involving a credit-card account remain outside category budgets.
 
 ## 1.11.2
