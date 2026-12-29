@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.12.2
+
+- Add a Savings & Investments budget section between Income and Expenses. Savings categories and categorized transfers count toward savings goals, while credit-card transfers stay excluded. Budget surplus reserves the savings goal, projected savings excludes contributions, and completed months show actual savings.
+- Show budget surplus and projected or actual savings in the monthly summary.
+
 ## 1.12.1
 
 - Put the Excel and CSV importer behind an Import file button in Transactions Review. Stage standard CashMap files and Apple Card exports for review before posting, while retaining the batch-entry importer.

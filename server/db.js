@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { budgetParent, budgetParents } from '../src/budgetGroups.js';
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -873,9 +874,14 @@ export function editBudgetStructure(db, householdId, edit) {
       for (const field of ['categoryOrder', 'hiddenCategories']) if (Array.isArray(prefs[field])) prefs[field] = edit.action === 'delete' ? prefs[field].filter((item) => item !== oldKey) : prefs[field].map((item) => item === oldKey ? newKey : item);
     }
   } else {
-    const incomeGroup = edit.name.startsWith('Income: ');
-    const destination = edit.action === 'delete' ? (incomeGroup ? 'Income' : 'Expenses') : edit.newName;
-    if (edit.action !== 'delete' && key(destination) === 'income') throw new Error('Income is reserved for income categories.');
+    const parent = budgetParent(edit.name);
+    const incomeGroup = parent === 'Income';
+    const reserved = (name) => budgetParents.some((item) => key(item) === key(name));
+    if (reserved(edit.name)) throw new Error('Budget sections cannot be renamed or deleted.');
+    const destination = edit.action === 'delete' ? parent : edit.newName;
+    if (edit.action === 'rename' && (reserved(destination) || budgetParent(destination) !== parent)) {
+      throw new Error('Choose a unique group name within this budget section.');
+    }
     if (edit.action === 'rename' && original !== target && (state.budgets.some((item) => belongs(item) && key(item.group) === target) || prefs?.groups?.some((item) => key(item) === target))) throw new Error('A group with that name already exists.');
     const names = new Set((edit.categories || []).map(key));
     const matching = state.budgets.filter((item) => belongs(item) && item.direction === (incomeGroup ? 'income' : 'expense') && ((key(item.group) === original && (original !== 'other' || item.explicitGroup)) || names.has(key(item.category))));
@@ -883,7 +889,7 @@ export function editBudgetStructure(db, householdId, edit) {
     for (const name of edit.categories || []) {
       if (!matching.some((item) => key(item.category) === key(name))) {
         const id = state.counters.budgets || 1; state.counters.budgets = id + 1;
-        state.budgets.push({ id, householdId: owner, scope: 'default', month: null, category: name, direction: incomeGroup ? 'income' : 'expense', mode: incomeGroup ? 'goal' : 'limit', amount: 0, notes: '', group: destination, explicitGroup: true, carryover: false, createdAt: nowIso(), updatedAt: nowIso() });
+        state.budgets.push({ id, householdId: owner, scope: 'default', month: null, category: name, direction: incomeGroup ? 'income' : 'expense', mode: parent === 'Expenses' ? 'limit' : 'goal', amount: 0, notes: '', group: destination, explicitGroup: true, carryover: false, createdAt: nowIso(), updatedAt: nowIso() });
       }
     }
     if (prefs) {

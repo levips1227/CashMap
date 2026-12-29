@@ -1,4 +1,5 @@
 import { buildCreditPaymentForecasts } from './creditForecast.js';
+import { budgetDirection, budgetParent, categoryGroup } from './budgetGroups.js';
 
 const currencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -548,23 +549,15 @@ export function buildProjection({
   };
 }
 
+const normalizeCategory = (value) => String(value || 'Uncategorized').trim() || 'Uncategorized';
+const normalizeCategoryKey = (value) => normalizeCategory(value).toLowerCase();
+
 export function buildBudgetInsights({ budgets, entries, monthKey }) {
-  const normalizeCategoryKey = (value) => String(value || 'Uncategorized').trim().toLowerCase() || 'uncategorized';
-  const normalizeCategory = (value) => String(value || 'Uncategorized').trim() || 'Uncategorized';
-  const isBudgetTransfer = (entry) => entry.direction === 'transfer'
-    && normalizeCategoryKey(entry.category) !== 'transfer'
-    && entry.account?.trackingType !== 'credit'
-    && entry.toAccount?.trackingType !== 'credit';
-  const budgetDirection = (entry) => isBudgetTransfer(entry) ? 'expense' : entry.direction;
   const getBudgetScope = (budget) => budget.scope || 'default';
   const isDefaultBudget = (budget) => getBudgetScope(budget) === 'default';
   const isMonthBudget = (budget) => getBudgetScope(budget) === 'month' && budget.month === monthKey;
   const bucketKeyFor = (direction, category) => `${direction}|${normalizeCategoryKey(category)}`;
-  const relevantEntries = entries.filter((entry) => (
-    entry.date.startsWith(monthKey)
-    && (entry.direction === 'income' || entry.direction === 'expense' || isBudgetTransfer(entry))
-  ));
-
+  const categoryGroups = new Map();
   const categoryDirections = new Map();
   budgets.forEach((budget) => {
     if (!['income', 'expense'].includes(budget.direction)) return;
@@ -572,10 +565,18 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
     const directions = categoryDirections.get(key) || new Set();
     directions.add(budget.direction);
     categoryDirections.set(key, directions);
+    // A category can have monthly amounts without a default budget.
+    const bucket = bucketKeyFor(budget.direction, budget.category);
+    const previous = categoryGroups.get(bucket);
+    if (!previous || budget.explicitGroup || (!previous.explicitGroup && isDefaultBudget(budget))) {
+      categoryGroups.set(bucket, budget);
+    }
   });
   const totalsByBucket = new Map();
-  relevantEntries.forEach((entry) => {
+  entries.forEach((entry) => {
+    if (!entry.date.startsWith(monthKey)) return;
     const entryDirection = budgetDirection(entry);
+    if (!entryDirection) return;
     const directions = categoryDirections.get(normalizeCategoryKey(entry.category));
     const direction = entry.direction === 'transfer'
       ? 'expense'
@@ -583,6 +584,7 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
     const amount = Number(entry.amount) * (entryDirection === direction ? 1 : -1);
     const bucketKey = bucketKeyFor(direction, entry.category);
     const existing = totalsByBucket.get(bucketKey) || {
+      recorded: 0,
       actual: 0,
       projectedOnly: 0,
       totalProjected: 0,
@@ -594,6 +596,7 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
     } else {
       existing.actual = roundMoney(existing.actual + amount);
     }
+    if (entry.status === 'actual' || entry.status === 'cleared') existing.recorded = roundMoney(existing.recorded + amount);
     existing.totalProjected = roundMoney(existing.totalProjected + amount);
     totalsByBucket.set(bucketKey, existing);
   });
@@ -637,23 +640,21 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
     const effectiveBudget = monthBudget || defaultBudget;
     const category = normalizeCategory(effectiveBudget?.category || totals.category);
     const amount = roundMoney(toNumber(effectiveBudget?.amount, 0));
-    const mode = effectiveBudget?.mode || (direction === 'income' ? 'goal' : 'limit');
+    const metadata = categoryGroups.get(bucketKey);
+    const group = categoryGroup({ ...metadata, direction, category });
+    const parent = budgetParent(group);
+    const isGoal = parent !== 'Expenses';
     const hasBudget = !!effectiveBudget && amount > 0;
-    const isExpense = direction === 'expense';
-    const variance = isExpense
-      ? roundMoney(amount - totals.totalProjected)
-      : roundMoney(totals.totalProjected - amount);
-    const actualVariance = isExpense
-      ? roundMoney(amount - totals.actual)
-      : roundMoney(totals.actual - amount);
-    const overBudget = hasBudget && isExpense && totals.totalProjected > amount;
-    const incomeShort = hasBudget && !isExpense && totals.totalProjected < amount;
-    const goalMet = hasBudget && !isExpense && totals.totalProjected >= amount;
+    const variance = roundMoney(isGoal ? totals.totalProjected - amount : amount - totals.totalProjected);
+    const actualVariance = roundMoney(isGoal ? totals.actual - amount : amount - totals.actual);
+    const overBudget = hasBudget && !isGoal && totals.totalProjected > amount;
+    const goalShort = hasBudget && isGoal && totals.totalProjected < amount;
+    const goalMet = hasBudget && isGoal && totals.totalProjected >= amount;
     const unbudgeted = !hasBudget && totals.totalProjected > 0;
     const progressPercent = amount > 0 ? Math.min(999, roundMoney((totals.totalProjected / amount) * 100)) : 0;
     const status = overBudget
       ? 'over'
-      : incomeShort
+      : goalShort
         ? 'short'
         : goalMet
           ? 'met'
@@ -670,12 +671,14 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
       month: monthKey,
       category,
       direction,
-      mode,
+      parent,
+      mode: isGoal ? 'goal' : 'limit',
       amount,
       notes: effectiveBudget?.notes || '',
-      group: effectiveBudget?.group || 'Other',
-      explicitGroup: Boolean(effectiveBudget?.explicitGroup),
-      carryover: Boolean(effectiveBudget?.carryover),
+      group,
+      explicitGroup: Boolean(metadata?.explicitGroup),
+      carryover: !isGoal && Boolean(effectiveBudget?.carryover),
+      recorded: totals.recorded || 0,
       actual: totals.actual,
       projectedOnly: totals.projectedOnly,
       totalProjected: totals.totalProjected,
@@ -683,7 +686,8 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
       actualRemaining: actualVariance,
       hasBudget,
       overBudget,
-      incomeShort,
+      incomeShort: goalShort && parent === 'Income',
+      goalShort,
       goalMet,
       unbudgeted,
       progressPercent,
@@ -694,24 +698,30 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
     return left.category.localeCompare(right.category);
   });
 
-  const warnings = summaries.filter((summary) => summary.overBudget || summary.incomeShort);
-  const incomeSummaries = summaries.filter((summary) => summary.direction === 'income');
-  const expenseSummaries = summaries.filter((summary) => summary.direction === 'expense');
+  const warnings = summaries.filter((summary) => summary.overBudget || summary.goalShort);
+  const income = summaries.filter((summary) => summary.parent === 'Income');
+  const savings = summaries.filter((summary) => summary.parent === 'Savings');
+  const expenses = summaries.filter((summary) => summary.parent === 'Expenses');
+  const sum = (rows, field) => roundMoney(rows.reduce((total, row) => total + row[field], 0));
   const totals = {
-    budgetedIncome: roundMoney(incomeSummaries.reduce((sum, summary) => sum + (summary.hasBudget ? summary.amount : 0), 0)),
-    budgetedExpenses: roundMoney(expenseSummaries.reduce((sum, summary) => sum + (summary.hasBudget ? summary.amount : 0), 0)),
-    actualIncome: roundMoney(incomeSummaries.reduce((sum, summary) => sum + summary.actual, 0)),
-    actualExpenses: roundMoney(expenseSummaries.reduce((sum, summary) => sum + summary.actual, 0)),
-    projectedIncome: roundMoney(incomeSummaries.reduce((sum, summary) => sum + summary.totalProjected, 0)),
-    projectedExpenses: roundMoney(expenseSummaries.reduce((sum, summary) => sum + summary.totalProjected, 0)),
+    budgetedIncome: sum(income, 'amount'),
+    budgetedSavings: sum(savings, 'amount'),
+    budgetedExpenses: sum(expenses, 'amount'),
+    actualIncome: sum(income, 'actual'),
+    actualContributions: sum(savings, 'actual'),
+    actualExpenses: sum(expenses, 'actual'),
+    projectedIncome: sum(income, 'totalProjected'),
+    projectedContributions: sum(savings, 'totalProjected'),
+    projectedExpenses: sum(expenses, 'totalProjected'),
     warnings: warnings.length,
-    unbudgetedExpenses: roundMoney(expenseSummaries.reduce((sum, summary) => (
-      sum + (summary.unbudgeted ? summary.totalProjected : 0)
-    ), 0)),
+    unbudgetedExpenses: sum(expenses.filter((row) => row.unbudgeted), 'totalProjected'),
   };
-  totals.budgetedRemaining = roundMoney(totals.budgetedIncome - totals.budgetedExpenses);
+  // Savings contributions reserve budget dollars but are not spending.
+  totals.availableToSpend = roundMoney(totals.budgetedIncome - totals.budgetedSavings);
+  totals.budgetedRemaining = roundMoney(totals.availableToSpend - totals.budgetedExpenses);
   totals.actualRemaining = roundMoney(totals.actualIncome - totals.actualExpenses);
   totals.projectedRemaining = roundMoney(totals.projectedIncome - totals.projectedExpenses);
+  totals.recordedRemaining = roundMoney(sum(income, 'recorded') - sum(expenses, 'recorded'));
 
   return {
     summaries,
@@ -724,7 +734,11 @@ export function buildBudgetInsights({ budgets, entries, monthKey }) {
 function getBudgetBalanceAtMonth({ budgets, transactions, category, direction, monthKey, mode = 'tracking' }) {
   if (direction !== 'expense') return 0;
   const key = String(category || '').trim().toLowerCase();
-  const ambiguous = new Set(budgets.filter((item) => String(item.category || '').trim().toLowerCase() === key && ['income', 'expense'].includes(item.direction)).map((item) => item.direction)).size > 1;
+  const matches = budgets.filter((item) => normalizeCategoryKey(item.category) === key && ['income', 'expense'].includes(item.direction));
+  const expense = matches.find((item) => item.direction === direction && item.explicitGroup)
+    || matches.find((item) => item.direction === direction);
+  if (budgetParent(categoryGroup(expense || { direction, category })) === 'Savings') return 0;
+  const ambiguous = new Set(matches.map((item) => item.direction)).size > 1;
   const relevantDates = [
     ...budgets.filter((item) => String(item.category || '').trim().toLowerCase() === key).map((item) => item.month || String(item.createdAt || '').slice(0, 7)),
     ...transactions.filter((item) => String(item.category || '').trim().toLowerCase() === key).map((item) => String(item.date || '').slice(0, 7)),
@@ -745,9 +759,8 @@ function getBudgetBalanceAtMonth({ budgets, transactions, category, direction, m
     const startingBalance = mode === 'envelope' || previousCarryover ? available : 0;
     const spent = transactions.filter((item) => String(item.date || '').startsWith(month)
       && String(item.category || '').trim().toLowerCase() === key
-      && (['income', 'expense'].includes(item.direction) || (item.direction === 'transfer' && String(item.category || '').trim().toLowerCase() !== 'transfer' && item.account?.trackingType !== 'credit' && item.toAccount?.trackingType !== 'credit'))
-      && (!ambiguous || item.direction === direction || item.direction === 'transfer')
-      && item.status !== 'void').reduce((sum, item) => sum + Number(item.amount || 0) * ((item.direction === 'transfer' ? 'expense' : item.direction) === direction ? 1 : -1), 0);
+      && budgetDirection(item) && (!ambiguous || budgetDirection(item) === direction)
+      && item.status !== 'void').reduce((sum, item) => sum + Number(item.amount || 0) * (budgetDirection(item) === direction ? 1 : -1), 0);
     available = Math.round((startingBalance + budgeted - spent) * 100) / 100;
     previousCarryover = Boolean(override?.carryover ?? (ongoingIsActive ? ongoing?.carryover : false));
   }

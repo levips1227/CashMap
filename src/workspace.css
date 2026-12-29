@@ -503,8 +503,10 @@ html { scrollbar-gutter: stable; }
 }
 .workspace-main .budget-summary-totals > div { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: .4rem; }
 .workspace-main .budget-summary-totals > div > span { min-width: 4.2rem; }
-.workspace-main .budget-summary-totals b { font-variant-numeric: tabular-nums; white-space: normal; }
+.workspace-main .budget-summary-totals b { font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; }
 .workspace-main .budget-summary-totals i { white-space: nowrap; }
+.workspace-main .budget-summary-totals .budget-negative { color: var(--danger); }
+.workspace-main :is(.budget-summary-totals, .budget-actual-table) .budget-positive { color: light-dark(#126438, #89efae); font-weight: 700; }
 @container (max-width: 14rem) {
   .workspace-main .budget-month-card .budget-summary-totals { min-height: 5.35rem; }
   .workspace-main .budget-summary-totals > div { grid-template-columns: minmax(0, 1fr); }

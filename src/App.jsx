@@ -49,6 +49,8 @@ import { ROUTINE_WARNINGS, useActionFeedback } from './components/useActionFeedb
 import SettingsWorkspace, { SettingsCard } from './components/SettingsWorkspace';
 import { settingsGroupsFor } from './components/settingsSections';
 import { toActualCategoryGroups } from './components/budget/cashMapBudgetAdapter';
+import { budgetParent, budgetParents, groupLabel, orderedBudgetGroups, subgroupName } from './budgetGroups';
+import BudgetMonthSummary from './components/budget/BudgetMonthSummary';
 import { deriveCategoryOptions } from './components/budget/categoryOptions';
 import { reorderGroups } from './components/budget/groupOrder';
 import { createMonthBudgetPayload } from './components/budget/monthActions';
@@ -423,30 +425,6 @@ function getDefaultReconciliationDraft(accounts = [], reconciliations = []) {
     notes: '',
     transactionIds: [],
   };
-}
-
-function buildBudgetPlannerRows({ summaries }) {
-  return summaries.map((summary) => ({
-    rowId: `budget-${summary.direction}-${summary.category.trim().toLowerCase()}`,
-    defaultBudgetId: summary.defaultBudgetId,
-    monthBudgetId: summary.monthBudgetId,
-    category: summary.category,
-    direction: summary.direction,
-    amount: summary.hasBudget ? formatCurrency(summary.amount) : '',
-    mode: summary.mode,
-    notes: summary.notes || '',
-    explicitGroup: Boolean(summary.explicitGroup),
-    group: summary.group && (summary.group !== 'Other' || summary.explicitGroup)
-      ? summary.group
-      : summary.direction === 'income'
-        ? 'Income'
-        : /\b(saving|emergency fund|reserve)\b/i.test(summary.category)
-          ? 'Savings'
-          : /\b(rent|mortgage|utility|water|power|electric|gas|internet|cell|phone|insurance|tax|loan|bill)\b/i.test(summary.category)
-            ? 'Bills'
-            : 'Usual Expenses',
-    carryover: Boolean(summary.carryover),
-  }));
 }
 
 function shiftMonthKey(monthKey, delta) {
@@ -1141,7 +1119,6 @@ export default function App() {
     } catch { return 2; }
   });
   const [budgetSummariesCollapsed, setBudgetSummariesCollapsed] = useState(() => { try { return localStorage.getItem('cashmap.budgetSummariesCollapsed') === 'true'; } catch { return false; } });
-  const [budgetPlannerRows, setBudgetPlannerRows] = useState([]);
   const budgetSaveQueue = useRef(Promise.resolve());
   const [budgetCollapsedGroups, setBudgetCollapsedGroups] = useState(() => Array.isArray(initialPosition.current.budgetCollapsedGroups) ? initialPosition.current.budgetCollapsedGroups : []);
   const [showHiddenBudgetItems, setShowHiddenBudgetItems] = useState(false);
@@ -1446,32 +1423,26 @@ export default function App() {
     budgetLastDate,
     lookups.cashWarningThreshold,
   ]);
-  const budgetInsights = useMemo(() => buildBudgetInsights({
-    budgets: data.budgets,
-    entries: budgetProjection.allEntries,
-    monthKey: budgetMonth,
-  }), [data.budgets, budgetProjection.allEntries, budgetMonth]);
   const budgetMonthSpecs = useMemo(() => budgetMonths.map((month) => ({
     month,
     insights: buildBudgetInsights({ budgets: data.budgets, entries: budgetProjection.allEntries, monthKey: month }),
   })), [budgetMonths, data.budgets, budgetProjection.allEntries]);
-  const budgetDisplayRows = budgetPlannerRows.map((row) => row.direction === 'income' && row.group !== 'Income' && !String(row.group || '').startsWith('Income: ') ? { ...row, group: 'Income' } : row);
-  budgetMonthSpecs.flatMap((spec) => spec.insights.summaries).forEach((summary) => {
-    if (!budgetDisplayRows.some((row) => row.direction === summary.direction && row.category.toLowerCase() === summary.category.toLowerCase())) {
-      budgetDisplayRows.push({ rowId: `future-${summary.direction}-${summary.category.toLowerCase()}`, ...summary, amount: summary.hasBudget ? formatCurrency(summary.amount) : '', notes: summary.notes || '', group: summary.group && (summary.group !== 'Other' || summary.explicitGroup) ? summary.group : summary.direction === 'income' ? 'Income' : /\b(saving|emergency fund|reserve)\b/i.test(summary.category) ? 'Savings' : /\b(rent|mortgage|utility|water|power|electric|gas|internet|cell|phone|insurance|tax|loan|bill)\b/i.test(summary.category) ? 'Bills' : 'Usual Expenses' });
-    }
-  });
-  budgetDisplayRows.forEach((row) => { if (row.direction === 'income' && row.group !== 'Income' && !String(row.group || '').startsWith('Income: ')) row.group = 'Income'; });
-  const savedBudgetGroups = data.budgetPreferences?.groups || [];
-  const budgetGroupOrder = [...new Set([...savedBudgetGroups, ...budgetDisplayRows.map((row) => row.group || (row.direction === 'income' ? 'Income' : 'Expenses'))])];
-  for (const parent of ['Income', 'Expenses']) { const index = budgetGroupOrder.indexOf(parent); if (index >= 0) budgetGroupOrder.splice(index, 1); }
-  budgetGroupOrder.unshift('Income');
-  const incomeGroups = budgetGroupOrder.filter((name) => name.startsWith('Income: '));
-  for (const name of incomeGroups) budgetGroupOrder.splice(budgetGroupOrder.indexOf(name), 1);
-  budgetGroupOrder.splice(1, 0, ...incomeGroups, 'Expenses');
+  const budgetInsights = budgetMonthSpecs[0].insights;
   const budgetCategoryKey = (row) => `${row.direction}|${row.category.trim().toLowerCase()}`;
+  const rowsByCategory = new Map();
+  for (const { insights } of budgetMonthSpecs) {
+    for (const summary of insights.summaries) {
+      const key = budgetCategoryKey(summary);
+      if (!rowsByCategory.has(key)) rowsByCategory.set(key, { ...summary, rowId: `budget-${key}` });
+    }
+  }
+  const budgetDisplayRows = [...rowsByCategory.values()];
+  const budgetGroupOrder = orderedBudgetGroups([
+    ...(data.budgetPreferences?.groups || []),
+    ...budgetDisplayRows.map((row) => row.group),
+  ]);
   const budgetCategoryOrder = data.budgetPreferences?.categoryOrder || [];
-  const hiddenBudgetGroups = data.budgetPreferences?.hiddenGroups || [];
+  const hiddenBudgetGroups = (data.budgetPreferences?.hiddenGroups || []).filter((name) => !budgetParents.includes(name));
   const hiddenBudgetCategories = data.budgetPreferences?.hiddenCategories || [];
   const allBudgetGroups = toActualCategoryGroups(budgetDisplayRows, budgetGroupOrder).map((group) => ({ ...group, categories: [...group.categories].sort((left, right) => {
     const index = (item) => { const found = budgetCategoryOrder.indexOf(budgetCategoryKey(item.cashMapRow)); return found < 0 ? Number.MAX_SAFE_INTEGER : found; };
@@ -1479,7 +1450,7 @@ export default function App() {
   }) }));
   const categoryHasValues = (row) => budgetMonthSpecs.some((spec) => {
     const summary = spec.insights.summaries.find((item) => item.direction === row.direction && item.category.trim().toLowerCase() === row.category.trim().toLowerCase());
-    const carryover = getBudgetCarryover({ budgets: data.budgets, transactions: budgetProjection.allEntries, category: row.category, direction: row.direction, monthKey: spec.month, mode: data.budgetPreferences?.mode || 'tracking' });
+    const carryover = row.parent === 'Expenses' && getBudgetCarryover({ budgets: data.budgets, transactions: budgetProjection.allEntries, category: row.category, direction: row.direction, monthKey: spec.month, mode: data.budgetPreferences?.mode || 'tracking' });
     return Boolean(summary?.amount || summary?.actual || summary?.projectedOnly || carryover);
   });
   const actualBudgetCategoryGroups = allBudgetGroups.filter((group) => showHiddenBudgetItems || !hiddenBudgetGroups.includes(group.name) || group.categories.some((category) => categoryHasValues(category.cashMapRow))).map((group) => ({ ...group, allCategories: group.categories, categories: group.categories.filter((category) => showHiddenBudgetItems || !hiddenBudgetCategories.includes(budgetCategoryKey(category.cashMapRow)) || categoryHasValues(category.cashMapRow)) }));
@@ -1536,12 +1507,6 @@ export default function App() {
       setSelectedAccountId(ledgerAccounts[0].id);
     }
   }, [ledgerAccounts, cashAccountIdsKey, selectedAccountId]);
-
-  useEffect(() => {
-    setBudgetPlannerRows(buildBudgetPlannerRows({
-      summaries: budgetInsights.summaries,
-    }));
-  }, [budgetMonth, budgetInsights.summaries]);
 
   useEffect(() => {
     const visibleIds = new Set(visibleLedgerSelectionKey ? visibleLedgerSelectionKey.split('|') : []);
@@ -2465,10 +2430,11 @@ export default function App() {
   async function addBudgetPlannerCategory(name, group) {
     const category = name.trim();
     if (!category) return false;
-    const direction = group === 'Income' || group.startsWith('Income: ') ? 'income' : 'expense';
+    const parent = budgetParent(group);
+    const direction = parent === 'Income' ? 'income' : 'expense';
     if (data.budgets.some((row) => row.direction === direction && row.category.trim().toLowerCase() === category.toLowerCase())) { setBanner({ type: 'error', message: `That ${direction} category already exists.` }); return false; }
     try {
-      const payload = { scope: 'default', category, direction, mode: direction === 'income' ? 'goal' : 'limit', amount: 0, notes: '', group, explicitGroup: true, carryover: false };
+      const payload = { scope: 'default', category, direction, mode: parent === 'Expenses' ? 'limit' : 'goal', amount: 0, notes: '', group, explicitGroup: true, carryover: false };
       const save = () => budgetApi.saveBudgetPlanner([payload]);
       const pending = budgetSaveQueue.current.then(save, save);
       budgetSaveQueue.current = pending;
@@ -2508,8 +2474,11 @@ export default function App() {
 
   async function addBudgetGroup(name, parent = 'Expenses') {
     const rawGroup = name.trim();
-    const group = parent === 'Income' ? `Income: ${rawGroup}` : rawGroup;
-    if (!rawGroup || ['income', 'expenses'].includes(rawGroup.toLowerCase())) { setBanner({ type: 'error', message: 'Choose a group name other than Income or Expenses.' }); return false; }
+    const group = subgroupName(parent, rawGroup);
+    if (!rawGroup || budgetParents.some((name) => name.toLowerCase() === rawGroup.toLowerCase()) || budgetParent(group) !== parent) {
+      setBanner({ type: 'error', message: 'Choose a group name that is not reserved for a budget section.' });
+      return false;
+    }
     try {
       if (budgetGroupOrder.some((existing) => existing.toLowerCase() === group.toLowerCase())) {
         setBanner({ type: 'error', message: 'A group with that name already exists.' });
@@ -2769,7 +2738,9 @@ export default function App() {
       const save = async () => {
         const current = await budgetApi.listBudgets();
         const records = current.budgets.filter((item) => item.direction === row.direction && item.category.trim().toLowerCase() === row.category.trim().toLowerCase());
-        const grouping = Object.hasOwn(patch, 'group') ? { explicitGroup: true } : {};
+        const grouping = Object.hasOwn(patch, 'group')
+          ? { explicitGroup: true, mode: budgetParent(patch.group) === 'Expenses' ? 'limit' : 'goal' }
+          : {};
         const payload = records.length ? records.map((item) => ({ ...item, ...patch, ...grouping })) : [{ scope: 'default', category: row.category, direction: row.direction, mode: row.mode, amount: 0, notes: row.notes, group: row.group, carryover: row.carryover, ...patch, ...grouping }];
         return budgetApi.saveBudgetPlanner(payload);
       };
@@ -2783,10 +2754,9 @@ export default function App() {
 
   async function editBudgetItem(kind, action, item) {
     const name = kind === 'group' ? item.name : item.category;
-    const incomeGroup = kind === 'group' && name.startsWith('Income: ');
-    const displayName = incomeGroup ? name.slice(8) : name;
+    const displayName = kind === 'group' ? groupLabel(name) : name;
     const enteredName = action === 'rename' ? window.prompt(`Rename ${kind}`, displayName)?.trim() : '';
-    const newName = enteredName && incomeGroup ? `Income: ${enteredName.replace(/^Income: /, '')}` : enteredName;
+    const newName = enteredName && kind === 'group' ? subgroupName(budgetParent(name), enteredName) : enteredName;
     if (action === 'rename' && (!newName || newName === name)) return;
     if (action === 'delete' && !await confirm({
       title: `Delete "${name}"?`,
@@ -2820,13 +2790,15 @@ export default function App() {
   }
 
   function reorderBudgetGroup(source, target, direction) {
-    const income = source.startsWith('Income: ');
-    const siblings = budgetGroupOrder.filter((name) => name !== 'Income' && name !== 'Expenses' && name.startsWith('Income: ') === income);
+    const siblings = budgetGroupOrder.filter((name) => !budgetParents.includes(name) && budgetParent(name) === budgetParent(source));
     return updateBudgetPreferences(() => ({ groups: [...budgetGroupOrder.filter((name) => !siblings.includes(name)), ...reorderGroups(siblings, source, target, direction)] }));
   }
 
   async function reorderBudgetCategory(row, targetRow, destinationGroup, after = false) {
-    if (row.direction === 'income' ? !(destinationGroup === 'Income' || destinationGroup.startsWith('Income: ')) : (destinationGroup === 'Income' || destinationGroup.startsWith('Income: '))) { setBanner({ type: 'error', message: 'Income and expense categories cannot be moved between each other.' }); return; }
+    if ((row.direction === 'income') !== (budgetParent(destinationGroup) === 'Income')) {
+      setBanner({ type: 'error', message: 'Income categories must stay in Income. You can move categories between Savings & Investments and Expenses.' });
+      return;
+    }
     if (row.group !== destinationGroup && !await saveBudgetCategory(row.rowId, { group: destinationGroup })) return;
     const keys = allBudgetGroups.flatMap((group) => group.categories.map((category) => budgetCategoryKey(category.cashMapRow)));
     const source = budgetCategoryKey(row);
@@ -4799,9 +4771,6 @@ export default function App() {
               <div className="budget-sheet-scroll"><div className="budget-sheet" style={{ '--budget-months': budgetVisibleMonths }}>
                 <div className={`budget-month-cards${budgetSummariesCollapsed ? ' budget-summaries-collapsed' : ''}`}><div className="budget-month-spacer" aria-hidden="true" />
                   {budgetMonthSpecs.map(({ month, insights }) => {
-                    const savings = insights.totals.projectedIncome - insights.totals.projectedExpenses;
-                    const budgetedSavings = insights.totals.budgetedIncome - insights.totals.budgetedExpenses;
-                    const progress = (actual, budget) => budget > 0 ? Math.min(100, Math.max(0, actual / budget * 100)) : actual > 0 ? 100 : 0;
                     return <div className="budget-month-card" key={month}>
                       <strong>{formatMonthLabel(`${month}-01`)}</strong>
                       <details className="budget-month-menu"><summary aria-label={`Actions for ${month}`}>&#8942;</summary><div>
@@ -4810,14 +4779,7 @@ export default function App() {
                         <button type="button" onClick={() => applyBudgetMonthAction(month, 'zero')}>Set budgets to zero</button>
                         {[3, 6, 9, 12].map((count) => <button type="button" key={count} onClick={() => applyBudgetMonthAction(month, count)}>Set budgets to {count}-month actual average</button>)}
                       </div></details>
-                      <div className="budget-summary-totals">{[
-                        ['Income', insights.totals.actualIncome, insights.totals.budgetedIncome],
-                        ['Expenses', insights.totals.actualExpenses, insights.totals.budgetedExpenses],
-                      ].map(([label, actual, budget]) => <div key={label}><span><span className="budget-progress-pie" aria-hidden="true" style={{ '--progress': `${progress(actual, budget)}%` }} /> {label}</span><b>{formatCurrency(actual)} <i>of {formatCurrency(budget)}</i></b></div>)}</div>
-                      <div className="budget-summary-balances">
-                        <div className="budget-to-budget"><span>Budget surplus</span><b className={budgetedSavings < 0 ? 'budget-negative' : ''}>{formatCurrency(budgetedSavings)}</b></div>
-                        <div className="budget-to-budget"><span>Projected savings</span><b className={savings < 0 ? 'budget-negative' : ''}>{formatCurrency(savings)}</b></div>
-                      </div>
+                      <BudgetMonthSummary month={month} totals={insights.totals} />
                     </div>;
                   })}
                 </div>
@@ -5037,7 +4999,7 @@ export default function App() {
                 <p className="field-hint">Month count and opening month are saved on this device. Phones show one month at a time.</p>
                 <label className="budget-settings-check"><input type="checkbox" checked={showHiddenBudgetItems} onChange={(event) => setShowHiddenBudgetItems(event.target.checked)} /> Show hidden groups and categories</label>
                 <label className="budget-settings-check"><input type="checkbox" checked={budgetSummariesCollapsed} onChange={(event) => setBudgetSummariesCollapsed(event.target.checked)} /> Collapse month summaries</label>
-                <div className="form-actions"><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups([])}>Expand all groups</button><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups([...budgetGroupOrder, 'Expenses'])}>Collapse all groups</button></div>
+                <div className="form-actions"><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups([])}>Expand all groups</button><button type="button" className="soft-button" onClick={() => setBudgetCollapsedGroups(budgetGroupOrder)}>Collapse all groups</button></div>
                 </SettingsCard>
               </div>
             ) : null}

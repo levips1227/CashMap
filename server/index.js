@@ -2031,7 +2031,6 @@ app.post('/api/budget/structure', requireAuth, requireHouseholdWriteAccess, (req
     const newName = action === 'rename' ? normalizeRequiredText(req.body?.newName, 'New name') : '';
     assert(name.length <= 120 && newName.length <= 120, 'Name is too long.');
     const direction = kind === 'category' ? normalizeBudgetDirection(req.body?.direction) : 'expense';
-    assert(!(kind === 'group' && ['income', 'expenses'].includes(name.toLowerCase()) && action === 'delete'), 'This group cannot be deleted.');
     const categories = kind === 'group' && Array.isArray(req.body?.categories) ? req.body.categories.map((item) => normalizeRequiredText(item, 'Category')).slice(0, 1000) : [];
     const householdId = req.activeHouseholdAccess.household.id;
     const newDirection = action === 'retype' ? normalizeBudgetDirection(req.body?.newDirection) : undefined;
