@@ -15,6 +15,7 @@ export default function DebtPayoffCalculator({
   setRows,
   loading,
   onReloadLoans,
+  preview = false,
   extras,
   setExtras,
   fixedTotalPayment,
@@ -34,11 +35,11 @@ export default function DebtPayoffCalculator({
   }
 
   useEffect(() => {
-    if (!rows.length) {
+    if (!preview && !rows.length) {
       loadLoanRows();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows.length]);
+  }, [rows.length, preview]);
 
   const payoff = useMemo(
     () => calculateDebtPayoff(rows, method, extras, fixedTotalPayment),

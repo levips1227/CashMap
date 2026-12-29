@@ -1793,8 +1793,72 @@ app.get('/api/legacy-loans/state', requireAuth, requireActiveHousehold, (req, re
 
 app.put('/api/legacy-loans/state', requireAuth, requireHouseholdWriteAccess, (req, res) => {
   try {
-    const state = normalizeLegacyLoanState(req.body || {});
-    res.json({ state: saveLegacyLoanState(db, req.activeHouseholdAccess.household.id, state) });
+    const householdId = req.activeHouseholdAccess.household.id;
+    const current = getLegacyLoanState(db, householdId, legacyLoanDefaultState);
+    const input = req.body?.state || req.body;
+    if (input.householdId !== householdId || (input.archiveVersion ?? 0) !== (current.archiveVersion ?? 0)) {
+      return res.status(409).json({ error: 'The household or deleted loans changed. Reload Loans before saving.' });
+    }
+    const state = normalizeLegacyLoanState(input);
+    const archived = current.deletedLoans || [];
+    const ids = new Set(state.loans.map((loan) => loan.id));
+    if (ids.size !== state.loans.length || current.loans.some((loan) => !ids.has(loan.id))
+      || archived.some(({ loan }) => ids.has(loan.id) || state.payments.some((p) => p.LoanRef === loan.id) || state.draws.some((d) => d.LoanRef === loan.id))) {
+      return res.status(409).json({ error: 'The loan list changed. Reload Loans before saving.' });
+    }
+    state.deletedLoans = archived;
+    state.archiveVersion = current.archiveVersion || 0;
+    res.json({ state: saveLegacyLoanState(db, householdId, state) });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+app.post('/api/legacy-loans/archive', requireAuth, requireHouseholdWriteAccess, (req, res) => {
+  try {
+    const householdId = req.activeHouseholdAccess.household.id;
+    const { action, id, deletionId, loanId } = req.body || {};
+    assert(req.body?.householdId === householdId, 'The active household changed.');
+    assert(['delete', 'restore', 'undo'].includes(action), 'Invalid loan action.');
+    const state = getLegacyLoanState(db, householdId, legacyLoanDefaultState);
+    state.deletedLoans ??= [];
+    state.draws ??= [];
+    let undo;
+    if (action === 'delete') {
+      const loan = state.loans.find((item) => item.id === id && item.LoanID === loanId);
+      if (!loan || (state.archiveVersion || 0) !== req.body.archiveVersion) {
+        return res.status(409).json({ error: 'This loan changed. Reload Loans before deleting.' });
+      }
+      const deletedAt = Date.now();
+      const token = crypto.randomUUID();
+      state.deletedLoans.push({
+        loan, deletedAt, deletionId: token, deletedBy: req.user.id,
+        payments: state.payments.filter((p) => p.LoanRef === id),
+        draws: state.draws.filter((d) => d.LoanRef === id),
+      });
+      state.loans = state.loans.filter((item) => item.id !== id);
+      state.payments = state.payments.filter((p) => p.LoanRef !== id);
+      state.draws = state.draws.filter((d) => d.LoanRef !== id);
+      if (state.selectedId === id) state.selectedId = state.loans[0]?.id ?? null;
+      undo = { token, expiresAt: deletedAt + 30000 };
+    } else {
+      const item = state.deletedLoans.find((entry) => entry.loan.id === id && entry.deletionId === deletionId);
+      if (!item || (action === 'undo' && (item.deletedBy !== req.user.id || Date.now() >= item.deletedAt + 30000))) {
+        return res.status(409).json({ error: 'This action is no longer available. Check Deleted loans.' });
+      }
+      if (state.loans.some((loan) => loan.id === id || loan.LoanID === item.loan.LoanID)
+        || item.payments.some((p) => state.payments.some((other) => other.id === p.id))
+        || item.draws.some((d) => state.draws.some((other) => other.id === d.id))) {
+        return res.status(409).json({ error: 'A loan or payment ID is already in use.' });
+      }
+      state.loans.push(item.loan);
+      state.payments.push(...item.payments);
+      state.draws.push(...item.draws);
+      state.selectedId = id;
+      state.deletedLoans = state.deletedLoans.filter((entry) => entry !== item);
+    }
+    state.archiveVersion = (state.archiveVersion || 0) + 1;
+    res.json({ state: saveLegacyLoanState(db, householdId, state), undo });
   } catch (error) {
     sendError(res, error);
   }

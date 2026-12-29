@@ -4,7 +4,11 @@ import { money, monthLabel, monthlyReportRows, formatLoanDate, LOAN_INFO_HEADING
 
 // Direct, data-driven PDF generation: no screenshot capture or click-time imports.
 export function createLoanReportPdf(report) {
-  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const doc = new jsPDF({ unit: 'mm', format: 'letter' });
+  const width = doc.internal.pageSize.getWidth();
+  const height = doc.internal.pageSize.getHeight();
+  const right = width - 14;
+  const half = (width - 32) / 2;
   const ink = [16, 34, 59];
   let y = 12;
   const text = (value, x = 14, size = 9, options = {}) => {
@@ -13,7 +17,7 @@ export function createLoanReportPdf(report) {
     doc.text(String(value || '-'), x, y, options);
   };
   const table = (title, headings, body, foot) => {
-    if (y > 250) { doc.addPage(); y = 12; }
+    if (y > height - 36) { doc.addPage(); y = 12; }
     autoTable(doc, { startY: y, margin: { left: 14, right: 14, bottom: 16 },
       head: [[{ content: title.toUpperCase(), colSpan: headings.length }], ...(headings.some(Boolean) ? [headings] : [])],
       body, foot: foot ? [foot] : undefined, showFoot: 'lastPage', theme: 'plain',
@@ -33,7 +37,7 @@ export function createLoanReportPdf(report) {
           cell.cell.styles.fontStyle = 'bold'; cell.cell.styles.lineWidth = { top: 0.2 };
         }
         if (title.startsWith('Monthly breakdown') && cell.section === 'body') {
-          cell.cell.styles.halign = 'left'; cell.cell.styles.cellWidth = 182 / 3;
+          cell.cell.styles.halign = 'left'; cell.cell.styles.cellWidth = (width - 28) / 3;
         }
         if (title === 'Recorded activity') {
           cell.cell.styles.fontSize = 7;
@@ -46,7 +50,7 @@ export function createLoanReportPdf(report) {
   const pair = (leftTitle, leftRows, rightTitle, rightRows) => {
     const top = y;
     const box = (x, title, rows) => {
-      autoTable(doc, { startY: top, margin: { left: x, right: 210 - x - 89 }, tableWidth: 89,
+      autoTable(doc, { startY: top, margin: { left: x, right: width - x - half }, tableWidth: half,
         head: [[{ content: title.toUpperCase(), colSpan: 2 }]], body: rows, theme: 'plain',
         styles: { fontSize: 8, textColor: ink, cellPadding: { top: 0.7, bottom: 0.7, left: 2, right: 2 }, overflow: 'linebreak' },
         headStyles: { fontSize: 7, fontStyle: 'normal', textColor: [82, 97, 119] },
@@ -60,24 +64,24 @@ export function createLoanReportPdf(report) {
       return doc.lastAutoTable.finalY;
     };
     const leftEnd = box(14, leftTitle, leftRows);
-    const rightEnd = box(107, rightTitle, rightRows);
+    const rightEnd = box(right - half, rightTitle, rightRows);
     const bottom = Math.max(leftEnd, rightEnd);
     doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.15);
-    doc.rect(14, top, 89, bottom - top); doc.rect(107, top, 89, bottom - top);
+    doc.rect(14, top, half, bottom - top); doc.rect(right - half, top, half, bottom - top);
     y = bottom + 4;
   };
   if (report.type === 'statement') {
     const s = report.statement, loan = report.loan;
     text(s.servicerName, 14, 9);
-    text('Mortgage Statement', 196, 14, { align: 'right' }); y += 5;
+    text('Mortgage Statement', right, 14, { align: 'right' }); y += 5;
     const address = doc.splitTextToSize([s.servicerAddress, s.servicerPhone && `Phone: ${s.servicerPhone}`, s.servicerWebsite && `Web: ${s.servicerWebsite}`].filter(Boolean).join('\n'), 86);
     doc.setFontSize(8); doc.text(address, 14, y);
-    text(`Statement Date: ${formatLoanDate(s.statementDateLabel)}`, 196, 8, { align: 'right' }); y += 4;
-    text(`Payment Due Date: ${formatLoanDate(s.dueDateLabel)}`, 196, 8, { align: 'right' }); y += 4;
-    text(`Account Number: ${s.accountNumber || '-'}`, 196, 8, { align: 'right' }); y += 4;
-    doc.setDrawColor(203, 213, 225); doc.setFillColor(248, 250, 252); doc.rect(153, y, 43, 14, 'FD');
-    y += 4; text('AMOUNT DUE', 194, 7, { align: 'right' }); y += 7;
-    text(money(s.totalDue), 194, 13, { align: 'right', bold: true }); y = Math.max(y + 8, 24 + address.length * 4);
+    text(`Statement Date: ${formatLoanDate(s.statementDateLabel)}`, right, 8, { align: 'right' }); y += 4;
+    text(`Payment Due Date: ${formatLoanDate(s.dueDateLabel)}`, right, 8, { align: 'right' }); y += 4;
+    text(`Account Number: ${s.accountNumber || '-'}`, right, 8, { align: 'right' }); y += 4;
+    doc.setDrawColor(203, 213, 225); doc.setFillColor(248, 250, 252); doc.rect(right - 43, y, 43, 14, 'FD');
+    y += 4; text('AMOUNT DUE', right - 2, 7, { align: 'right' }); y += 7;
+    text(money(s.totalDue), right - 2, 13, { align: 'right', bold: true }); y = Math.max(y + 8, 24 + address.length * 4);
     pair('Borrower', [[{ content: `${loan.BorrowerName || '-'}\n${s.borrowerAddress || '-'}`, colSpan: 2 }]], 'Property address', [[{ content: s.propertyAddress || '-', colSpan: 2 }]]);
     pair('Account information', [
       ['Loan ID', loan.LoanID || '-'], ['Status', s.statusLabel], ['Interest rate', `${((loan.APR || 0) * 100).toFixed(3)}%`], ['Origination date', formatLoanDate(loan.OriginationDate)], ['Maturity date', formatLoanDate(s.maturityDate)], ['Current payoff date', formatLoanDate(s.payoffDateLabel)], ['Outstanding principal', money(s.balanceEnd)],
@@ -91,8 +95,8 @@ export function createLoanReportPdf(report) {
   } else {
     const { loans, rows, totals: t, details, dates } = report;
     const interest = report.type === 'interest';
-    text('CASHMAP / LOAN MANAGER', 14, 8); text(report.title, 196, 14, { align: 'right' }); y += 6;
-    text(`Report Period: ${formatLoanDate(dates.start)} - ${formatLoanDate(dates.end)}`, 196, 9, { align: 'right' }); y += 6;
+    text('CASHMAP / LOAN MANAGER', 14, 8); text(report.title, right, 14, { align: 'right' }); y += 6;
+    text(`Report Period: ${formatLoanDate(dates.start)} - ${formatLoanDate(dates.end)}`, right, 9, { align: 'right' }); y += 6;
     text(`${loans.length} loans selected`, 14, 9); y += 7;
     table('Selected Loans (balances at report period end)', LOAN_INFO_HEADINGS, loans.map((loan) => loanInfoCells(loan, rows.find((row) => row.id === loan.id))));
     table('Period summary', ['Interest paid', 'Principal paid', 'New borrowing', 'Net balance change'], [[money(t.interest), money(t.principal), money(t.advances), money(t.change)]]);
@@ -103,6 +107,16 @@ export function createLoanReportPdf(report) {
     table('Report notes', [''], [['Scheduled payments use the installment due date assigned by the servicing engine. Extras, draws, and originations use actual dates. Balances use this applied-period basis. No recorded payments means zero paid.'], ...(rows.some((r) => r.missingOrigin) ? [['Some origination dates are missing; historical original balances are incomplete.']] : [])]);
   }
   const pages = doc.getNumberOfPages();
-  for (let page = 1; page <= pages; page++) { doc.setPage(page); if (report.type === 'statement') { doc.setDrawColor(203, 213, 225); doc.setLineWidth(0.15); doc.rect(10, 7, 190, page === pages ? Math.min(275, y) : 275); } doc.setFontSize(8); doc.setTextColor(100); doc.text(`${page} / ${pages}`, 196, 290, { align: 'right' }); }
+  for (let page = 1; page <= pages; page++) {
+    doc.setPage(page);
+    if (report.type === 'statement') {
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.15);
+      doc.rect(10, 7, width - 20, page === pages ? Math.min(height - 22, y) : height - 22);
+    }
+    doc.setFontSize(8);
+    doc.setTextColor(100);
+    doc.text(`${page} / ${pages}`, right, height - 7, { align: 'right' });
+  }
   return doc;
 }

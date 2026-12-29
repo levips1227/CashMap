@@ -40,12 +40,15 @@ For OAuth institutions, register the exact HTTPS redirect URL in the Plaid Dashb
 - [Local development](#local-development)
 - [Responsive UI standard](#responsive-ui-standard)
 - [Dependency maintenance and checks](#dependency-maintenance-and-checks)
+- [Loan Manager](#loan-manager)
 - [Loan reports](#using-loan-reports)
 - [HTTPS and reverse proxy](#https-and-reverse-proxy)
 - [Installable web app](#installable-web-app)
 - [Versioning](#versioning)
 
 ## Responsive UI Standard
+
+On mobile, swipe left or right across Transactions, Accounts, or Loans to preview the adjacent subtab. Release after a short drag to stay on the current tab, or swipe farther to switch. CashMap remembers each subtab’s scroll position while you compare tabs on mobile or desktop.
 
 CashMap uses the same navigation, type, colors, and controls across screen sizes. The shared palette, spacing, and component rules live in [`src/workspace.css`](src/workspace.css).
 
@@ -356,12 +359,19 @@ For routine verification without dependency changes, skip `npm.cmd audit fix`. O
 
 Report checks cover installment assignment, balances, direct PDF generation, statement layout, and multipage exports. Mobile ledger checks cover actions, selection, transfers, zero balances, and empty results. The server smoke check uses disposable data to verify production startup, frontend serving, health, rejected and successful logins, and session authentication. Phone layout and normal user workflows still need browser/device review.
 
+## Loan Manager
+
+Open **Loans > Loan Manager** and use the dropdown beside the title to search by borrower or loan ID. Choose **New Loan** to create a loan. The three-dot menu in **Loan Details** contains **Duplicate loan** and **Delete loan**.
+
+To delete a loan, check the confirmation box and select **Delete loan**. CashMap removes it from active loans, reports, and payoff calculations. Select **Undo** in the banner to bring it back immediately. Later, expand **Deleted loans** at the bottom of Loan Manager and choose **Restore**. The loan keeps its payments and draws.
+
 ## Using Loan Reports
 
 1. Open **Loans > Loan Manager > Reports**.
 2. Choose Monthly Statement, Interest Report, or Principal & Balance Report.
 3. For a monthly statement, select the loan and statement month. For a period report, select one or more loans and a preset or custom date range.
-4. Select **Download PDF** to save a standalone report.
+4. The preview opens to a full US Letter page (8½ × 11 inches). Use **+** and **−** or pinch to zoom. Choose **Fit page** to reset the view. Use the page arrows for longer reports.
+5. Select **Download PDF** to save the US Letter report. Preview zoom has no effect on the downloaded file.
 
 See the [report reference](docs/loan-reports.md) for calculation rules, date boundaries, payment assignment, balance definitions, missing-origination warnings, and PDF behavior.
 

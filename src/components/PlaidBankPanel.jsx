@@ -11,12 +11,12 @@ function loadPlaidLink() {
   });
   return linkScriptPromise;
 }
-export default function PlaidBankPanel({ householdId, accounts, selectedAccount, onCreateAccount, plaidState, connectRequest, onConnectHandled, onLedgerChange, onPlaidChange }) {
+export default function PlaidBankPanel({ preview = false, householdId, accounts, selectedAccount, onCreateAccount, plaidState, connectRequest, onConnectHandled, onLedgerChange, onPlaidChange }) {
   const { confirm } = useActionFeedback();
   const [state, setState] = useState(null); const [busy, setBusy] = useState(false); const [message, setMessage] = useState('');
   const resumed = useRef(false);
   const refresh = useCallback(async () => { const result = await budgetApi.getPlaid(); setState(result); onPlaidChange(result); return result; }, [onPlaidChange]);
-  useEffect(() => { let cancelled = false; budgetApi.getPlaid().then((result) => { if (!cancelled) setState(result); }).catch((error) => { if (!cancelled) setMessage(error.message); }); return () => { cancelled = true; }; }, [householdId]);
+  useEffect(() => { if (preview) return; let cancelled = false; budgetApi.getPlaid().then((result) => { if (!cancelled) setState(result); }).catch((error) => { if (!cancelled) setMessage(error.message); }); return () => { cancelled = true; }; }, [householdId, preview]);
   useEffect(() => { if (plaidState) setState(plaidState); }, [plaidState]);
   const run = async (task, changedLedger = false) => {
     setBusy(true); setMessage('');
@@ -37,6 +37,7 @@ export default function PlaidBankPanel({ householdId, accounts, selectedAccount,
     handler.open();
   };
   useEffect(() => {
+    if (preview) return;
     const url = new URL(window.location.href);
     if (!url.searchParams.has('oauth_state_id') || resumed.current) return;
     resumed.current = true;
@@ -44,16 +45,16 @@ export default function PlaidBankPanel({ householdId, accounts, selectedAccount,
     catch (error) { setMessage(error.message); }
     // Resume only once on the OAuth return.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [householdId]);
+  }, [householdId, preview]);
   const connect = () => run(async () => { const result = await budgetApi.createPlaidLinkToken(); sessionStorage.setItem('cashmap.plaid.link', JSON.stringify({ token:result.linkToken, householdId })); await startLink(result.linkToken); });
   useEffect(() => {
-    if (!connectRequest || !state) return;
+    if (preview || !connectRequest || !state) return;
     onConnectHandled();
     if (state.configured && state.enabled) connect();
     else setMessage('Plaid is unavailable until the server configuration and environment are enabled.');
     // The request is consumed once after the connection state loads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connectRequest, state]);
+  }, [connectRequest, state, preview]);
   return <section className="panel plaid-panel"><div className="panel-head"><div><div className="kicker">Bank connections</div><h2>Plaid</h2></div><span className="budget-mode-chip">{state?.environment === 'production' ? 'Production' : 'Sandbox'}</span></div>
     <p className="budget-help">Connect checking, savings, or credit-card accounts. Bank activity is reviewed before it is matched to or added to your ledger.</p>
     <p className="budget-help">Mapped accounts automatically get transactions once per Eastern-time day when an editable household is first opened. New transactions go to Review Transactions. Use Get transactions to check again manually. Both checks retrieve what Plaid has already collected; your bank may not have supplied the newest activity yet.</p>

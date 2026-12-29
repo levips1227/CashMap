@@ -4,6 +4,7 @@ import { ActionFeedbackContext, ROUTINE_WARNINGS } from './useActionFeedback';
 function Confirmation({ request, onAnswer }) {
   const dialog = useRef(null);
   const [skip, setSkip] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
   useEffect(() => {
     const element = dialog.current;
     element.showModal();
@@ -17,10 +18,14 @@ function Confirmation({ request, onAnswer }) {
     }}>
       <h2 id="confirm-title">{request.title}</h2>
       <p id="confirm-message">{request.message}</p>
+      {request.acknowledgement && <label className="action-confirmation-preference">
+        <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
+        {request.acknowledgement}
+      </label>}
       {request.skipKey && <label className="action-confirmation-preference"><input type="checkbox" checked={skip} onChange={(event) => setSkip(event.target.checked)} /> Don’t warn again for this action</label>}
       <div className="form-actions">
         <button type="button" className="soft-button" autoFocus onClick={() => onAnswer(false)}>Cancel</button>
-        <button type="button" className={request.danger ? 'primary-button danger-button' : 'primary-button'} onClick={() => onAnswer(true, skip)}>{request.confirmLabel || 'Continue'}</button>
+        <button type="button" disabled={Boolean(request.acknowledgement && !acknowledged)} className={request.danger ? 'primary-button danger-button' : 'primary-button'} onClick={() => onAnswer(true, skip)}>{request.confirmLabel || 'Continue'}</button>
       </div>
     </dialog>
   );

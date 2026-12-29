@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { buildPeriodReport, buildReportDetails, localDate, money, reportPeriod, formatLoanDate } from './loanReports';
 import './loanReports.css';
 import LoanPeriodReport from './LoanPeriodReport';
+import LoanReportPreview from './components/LoanReportPreview';
 import { createLoanReportPdf } from './loanReportPdf';
 
 const TYPES = [
@@ -34,10 +35,11 @@ export default function LoanReportsDashboard({ loans, payments, draws, selected,
   const calendarYears = Array.from({ length: Math.min(200, lastYear - firstYear + 1) }, (_, i) => lastYear - i);
   const title = TYPES.find(([key]) => key === type)[1];
   const details = valid ? buildReportDetails(filtered, payments, draws, dates.start, dates.end) : { activity: [], months: [] };
+  const report = { type, title, loan: selected, statement: reportData, dates, loans: filtered, rows, totals, details };
   async function download() {
     setBusy(true); setError('');
     try {
-      const doc = createLoanReportPdf({ type, title, loan: selected, statement: reportData, dates, loans: filtered, rows, totals, details });
+      const doc = createLoanReportPdf(report);
       doc.save(`loan-${type}-${type === 'statement' ? `${selected?.LoanID || selected?.id}-${reportMonth}` : `${dates.start}-to-${dates.end}`}.pdf`);
     } catch (err) {
       console.error('Loan PDF export failed', err);
@@ -47,7 +49,7 @@ export default function LoanReportsDashboard({ loans, payments, draws, selected,
   return <section className="loan-reports">
     <header className="lr-heading"><div><div className="lr-eyebrow">LOAN MANAGER / REPORTS</div><h2>Reports dashboard</h2><p>Explore your loan activity and download a standalone PDF.</p></div><button type="button" onClick={download} disabled={busy || (type === 'statement' ? !reportData : !valid || !rows.length)}>{busy ? 'Creating PDF…' : 'Download PDF'}</button></header>
     <div className="lr-types">{TYPES.map(([key, label, detail]) => <button type="button" key={key} aria-pressed={type === key} className={type === key ? 'active' : ''} onClick={() => { setType(key); setError(''); }}><strong>{label}</strong><span>{detail}</span></button>)}</div>
-    <div className="lr-filters">{type === 'statement' ? <><label>Statement month<input type="month" value={reportMonth} onChange={(e) => setReportMonth(e.target.value)} /></label><p>Statement for {selected?.LoanID || selected?.BorrowerName}. Select a loan in the loan list to change it.</p></> : <>
+    <div className="lr-filters">{type === 'statement' ? <><label>Statement month<input type="month" value={reportMonth} onChange={(e) => setReportMonth(e.target.value)} /></label><p>Statement for {selected?.LoanID || selected?.BorrowerName}. Use the loan selector above to change it.</p></> : <>
 
       <label>Period<select value={preset} onChange={(e) => setPreset(e.target.value)}><option value="ytd">Year to date</option><option value="12months">Last 12 months</option>{calendarYears.map((year) => <option key={year} value={year}>Calendar year {year}</option>)}<option value="custom">Custom dates</option></select></label>
       {preset === 'custom' ? <><label>From<input type="date" value={custom.start} onChange={(e) => setCustom({ ...custom, start: e.target.value })} /></label><label>Through<input type="date" value={custom.end} onChange={(e) => setCustom({ ...custom, end: e.target.value })} /></label></> : <p>{formatLoanDate(dates.start)} through {formatLoanDate(dates.end)} · Inclusive dates</p>}
@@ -58,6 +60,8 @@ export default function LoanReportsDashboard({ loans, payments, draws, selected,
     {type === 'statement' && !reportData && <p role="alert" className="lr-error">Select a valid statement month to preview and download this report.</p>}
     {type !== 'statement' && !valid ? <p role="alert" className="lr-error">Choose a valid start and end date, with the start on or before the end.</p> : null}
     {type !== 'statement' && valid && <div className="lr-stats">{(type === 'interest' ? [['Interest paid', money(totals.interest)], ['Recorded payments', totals.count], ['Loans included', rows.length]] : [['Principal paid', money(totals.principal)], ['New borrowing', money(totals.advances)], ['Net balance change', money(totals.change)]]).map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>}
-    <div className="lr-preview"><div className="lr-preview-label">REPORT PREVIEW <span>{title}</span></div><div className="lr-document-scroll"><div className="lr-report-document">{type === 'statement' ? children : valid && filtered.length ? <LoanPeriodReport type={type} title={title} dates={dates} loans={filtered} rows={rows} totals={totals} details={details} /> : null}</div></div></div>
+    {(type === 'statement' ? reportData : valid && filtered.length > 0) && <LoanReportPreview report={report} key={[type, selected?.id, reportMonth, dates.start, dates.end, ...filtered.map((loan) => loan.id)].join('|')}>
+      {type === 'statement' ? children : valid && filtered.length ? <LoanPeriodReport type={type} title={title} dates={dates} loans={filtered} rows={rows} totals={totals} details={details} /> : null}
+    </LoanReportPreview>}
   </section>;
 }

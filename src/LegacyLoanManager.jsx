@@ -2,6 +2,9 @@
 import React from 'react';
 import { useActionFeedback } from './components/useActionFeedback';
 import LoanReportsDashboard from './LoanReportsDashboard';
+import { LoanPicker, LoanActions, DeletedLoans } from './components/LoanControls';
+import useLoanArchive from './components/useLoanArchive';
+import './loanManager.css';
 import { formatLoanDate } from './loanReports';
 import {
   LineChart,
@@ -545,7 +548,10 @@ if (import.meta.env.DEV && typeof window !== 'undefined') runSelfTests();
 // =============================
 // UI Component
 // =============================
-export default function LoanManagerMock() {
+export default function LoanManagerMock({ preview = false, householdId, canEdit }) {
+  // A swipe can mount the manager without opening it. Only data edits should trigger saves.
+  const previewing = React.useRef(preview);
+  React.useEffect(() => { previewing.current = preview; }, [preview]);
   const { confirm } = useActionFeedback();
   const fmt = formatLoanDate;
   const money = (n) => (n ?? 0).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
@@ -560,7 +566,6 @@ export default function LoanManagerMock() {
   const [loginError, setLoginError] = React.useState('');
   const [loginBusy, setLoginBusy] = React.useState(false);
   const uiId = React.useId().replace(/:/g, '');
-  const searchInputId = `${uiId}-loan-search`;
   const newLoanId = `${uiId}-new-loan`;
   const paymentModalId = `${uiId}-payment-modal`;
   const inlinePaymentId = `${uiId}-inline-payment`;
@@ -744,9 +749,7 @@ export default function LoanManagerMock() {
   const [draws, setDraws] = React.useState([]); // {id, LoanRef, DrawDate, Amount}
   const hydrated = React.useRef(false);
 
-  const [query, setQuery] = React.useState('');
-  const [selectedId, setSelectedId] = React.useState(loans[0].id);
-  const [loanMenuId, setLoanMenuId] = React.useState(null);
+  const [selectedId, setSelectedId] = React.useState(initialLoans[0]?.id ?? null);
   const [mode, setMode] = React.useState('details'); // 'details' | 'calc' | 'reports'
   const [reportMonth, setReportMonth] = React.useState(() => toISODate(new Date()).slice(0, 7));
   const [adminOpen, setAdminOpen] = React.useState(false);
@@ -762,32 +765,26 @@ export default function LoanManagerMock() {
     }
   }
 
+  const archive = useLoanArchive(householdId, apiRequest, (state) => {
+    setLoans(state.loans);
+    setPayments(state.payments);
+    setDraws(state.draws || []);
+    setSelectedId(state.selectedId ?? state.loans[0]?.id ?? null);
+    if (state.admin) setAdmin((prev) => ({ ...prev, ...state.admin }));
+    setEditMode(false);
+    setEditId(null);
+    hydrated.current = true;
+    setDataReady(true);
+  });
+  const allLoans = [...loans, ...archive.deletedLoans.map((item) => item.loan)];
+
   async function loadStateFromServer() {
     hydrated.current = false;
     try {
-      const res = await apiRequest('/api/legacy-loans/state');
-      const state = res?.state || {};
-      const nextLoans = Array.isArray(state.loans) ? state.loans : initialLoans;
-      const nextPayments = Array.isArray(state.payments) ? state.payments : initialPayments;
-      const nextDraws = Array.isArray(state.draws) ? state.draws : [];
-      setLoans(nextLoans);
-      setPayments(nextPayments);
-      setDraws(nextDraws);
-      const nextSelected = state.selectedId ?? nextLoans[0]?.id ?? null;
-      setSelectedId(nextSelected);
-      if (state.admin) {
-        setAdmin((prev) => ({
-          ...prev,
-          ...state.admin,
-          frequencies: Array.isArray(state.admin.frequencies) ? state.admin.frequencies : prev.frequencies,
-        }));
-      }
+      await archive.load();
     } catch (err) {
-      console.warn('Failed to load state from server', err);
+      archive.setError(err.message);
       handleAuthFailure(err);
-    } finally {
-      hydrated.current = true;
-      setDataReady(true);
     }
   }
 
@@ -797,15 +794,6 @@ export default function LoanManagerMock() {
       setUsers(Array.isArray(res?.users) ? res.users : []);
     } catch (err) {
       console.warn('Failed to load users', err);
-      handleAuthFailure(err);
-    }
-  }
-
-  async function persistStateToServer(nextState) {
-    try {
-      await apiRequest('/api/legacy-loans/state', { method: 'PUT', body: nextState });
-    } catch (err) {
-      console.warn('Failed to save state', err);
       handleAuthFailure(err);
     }
   }
@@ -836,8 +824,9 @@ export default function LoanManagerMock() {
     return () => { cancelled = true; };
   }, []);
   React.useEffect(() => {
-    if (!session || !dataReady || !hydrated.current) return;
-    persistStateToServer({ loans, payments, draws, selectedId, admin });
+    if (archive.fromServer.current) { archive.fromServer.current = false; return; }
+    if (!canEdit || previewing.current || !session || !dataReady || !hydrated.current) return;
+    archive.save({ loans, payments, draws, selectedId, admin });
   }, [loans, payments, draws, selectedId, admin, session, dataReady]);
   React.useEffect(() => {
     if (!session) {
@@ -1088,12 +1077,11 @@ export default function LoanManagerMock() {
   // Scheduled payment (P&I + escrow) by frequency & type
   const scheduledCurrent = selected ? scheduledPaymentFor(selected, balance) : 0;
 
-  const filteredLoans = loans.filter((l) => !query || l.BorrowerName.toLowerCase().includes(query.toLowerCase()) || l.LoanID.toLowerCase().includes(query.toLowerCase()));
   function nextLoanId() {
-    return Math.max(0, ...loans.map((l) => l.id || 0)) + 1;
+    return Math.max(0, ...allLoans.map((l) => l.id || 0)) + 1;
   }
   function uniqueLoanId(base) {
-    const taken = new Set(loans.map((l) => (l.LoanID || '').toLowerCase()));
+    const taken = new Set(allLoans.map((l) => (l.LoanID || '').toLowerCase()));
     const seed = base || `LN-${String(nextLoanId()).padStart(4, '0')}`;
     if (!taken.has(seed.toLowerCase())) return seed;
     let idx = 1;
@@ -1115,18 +1103,6 @@ export default function LoanManagerMock() {
     };
     setLoans((prev) => [...prev, clone]);
     setSelectedId(newId);
-    setLoanMenuId(null);
-  }
-  async function deleteLoan(loan) {
-    if (!await confirm({ title: `Delete loan "${loan.BorrowerName}" (${loan.LoanID})?`, message: "This removes the loan and its payments and draws.", confirmLabel: "Delete loan", danger: true })) return;
-    setLoans((prev) => prev.filter((l) => l.id !== loan.id));
-    setPayments((prev) => prev.filter((p) => p.LoanRef !== loan.id));
-    setDraws((prev) => prev.filter((d) => d.LoanRef !== loan.id));
-    setLoanMenuId(null);
-    if (selectedId === loan.id) {
-      const remaining = loans.filter((l) => l.id !== loan.id);
-      setSelectedId(remaining.length ? remaining[0].id : null);
-    }
   }
 
   // Estimate payoff date using fixed PI schedule from next due date
@@ -1202,7 +1178,8 @@ export default function LoanManagerMock() {
       alert('Please enter Borrower, Principal (>0), APR% (>=0), and Term (>0).');
       return;
     }
-    const key = nextLoanKey(loans);
+    const key = nextLoanKey(allLoans);
+    key.LoanID = uniqueLoanId(key.LoanID);
     const newLoan = {
       id: key.id,
       LoanID: key.LoanID,
@@ -1233,6 +1210,7 @@ export default function LoanManagerMock() {
     };
     setLoans((prev) => [...prev, newLoan]);
     setSelectedId(key.id);
+    setMode('details');
     setNlBorrower(''); setNlPrincipal(''); setNlAPR(''); setNlTerm('360'); setNlType('Mortgage'); setNlStart(toISODate(new Date())); setNlFreq(admin.frequencies[0] || 'Monthly'); setNlEscrow('0'); setNlGrace(String(admin.graceDaysDefault)); setNlNextDue(toISODate(new Date())); setNlCreditLimit('');
     setNlAccountNumber(''); setNlBorrowerAddress(''); setNlPropertyAddress(''); setNlServicerName(''); setNlServicerAddress(''); setNlServicerPhone(''); setNlServicerWebsite(''); setNlStatementMessage('');
     setNlOpen(false);
@@ -1338,7 +1316,7 @@ export default function LoanManagerMock() {
     if (!selected) return false;
     if (!pDate || isNaN(amt) || amt <= 0) { alert('Enter a valid amount and date.'); return false; }
 
-    const nextId = Math.max(0, ...payments.map((x) => x.id)) + 1;
+    const nextId = Math.max(0, ...payments.map((x) => x.id), ...archive.deletedLoans.flatMap((item) => item.payments.map((p) => p.id))) + 1;
     const newRow = {
       id: nextId,
       LoanRef: selected.id,
@@ -1402,14 +1380,14 @@ export default function LoanManagerMock() {
   }
 
   // Draws (Revolving LOC only)
-  const isRevolving = selected.LoanType === 'Revolving LOC';
+  const isRevolving = selected?.LoanType === 'Revolving LOC';
   const [drawOpen, setDrawOpen] = React.useState(false);
   const [drawDate, setDrawDate] = React.useState(toISODate(new Date()));
   const [drawAmt, setDrawAmt] = React.useState('');
   function addDraw() {
     const amt = Number(drawAmt);
     if (!drawDate || isNaN(amt) || amt <= 0) { alert('Enter a valid draw date and amount.'); return; }
-    const id = Math.max(0, ...draws.map((d) => d.id || 0)) + 1;
+    const id = Math.max(0, ...draws.map((d) => d.id || 0), ...archive.deletedLoans.flatMap((item) => item.draws.map((d) => d.id))) + 1;
     const newDraw = { id, LoanRef: selected.id, DrawDate: drawDate, Amount: round2(amt) };
     setDraws((prev) => [...prev, newDraw]);
     setPayments((prev) => recalcLoanPayments(selected, prev, [...draws, newDraw]));
@@ -1512,6 +1490,7 @@ export default function LoanManagerMock() {
   const lifetimePaidWithExtras = round2(totalPayments + projectionTotals.totalPaid);
   const lifetimePaidCurrent = round2(totalPayments + baseTotals.totalPaid);
   const projectionOriginal = React.useMemo(() => {
+    if (!selected) return null;
     const firstDueOrig = selected?.NextPaymentDate || toISODate(addMonths(parseISO(selected?.OriginationDate), 1));
     return projectWithExtras({ loan: { ...selected, OriginalPrincipal: selected?.OriginalPrincipal }, balanceStart: selected?.OriginalPrincipal, nextDueDate: firstDueOrig, extras: [], payments: [] });
   }, [selected]);
@@ -1760,6 +1739,7 @@ export default function LoanManagerMock() {
       />
     );
   }
+  if (!dataReady && archive.loanError) return <div className="banner error" role="alert">{archive.loanError} <button className="soft-button" onClick={loadStateFromServer}>Retry</button></div>;
   if (!dataReady) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50 text-gray-600">
@@ -1768,25 +1748,13 @@ export default function LoanManagerMock() {
     );
   }
   return (
-    <div className="legacy-loan-manager min-h-screen bg-gray-50 text-gray-600 w-full">
-      {/* Header */}
-      <div className="sticky top-0 z-10 border-b bg-white/80 backdrop-blur">
-        <div className="mx-auto w-full px-4 py-3 flex items-center gap-3">
-          <div className="shrink-0 rounded-xl bg-violet-600 px-3 py-1 text-white font-semibold">Loan Manager</div>
-
-          <div className="ml-auto flex items-center gap-3 w-full justify-end">
-            <input
-              id={searchInputId}
-              name="loanSearch"
-              aria-label="Search loans"
-              className="w-52 sm:w-64 md:w-72 rounded-xl border bg-white px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-violet-500"
-              placeholder="Search borrower or Loan ID"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-        </div>
+    <div className="legacy-loan-manager bg-gray-50 text-gray-600 w-full" aria-busy={archive.archiving}>
+      <div className="loan-manager-header">
+        <h2>Loan Manager</h2>
+        <LoanPicker loans={loans} selected={selected} disabled={archive.archiving || editMode || editId !== null}
+          onSelect={setSelectedId} />
       </div>
+      {archive.loanError && <p role="alert" className="banner error">{archive.loanError}</p>}
 
       {/* Settings overlay */}
       {settingsOpen && (
@@ -2112,105 +2080,33 @@ export default function LoanManagerMock() {
         </div>
       )}
 
-      {/* Main layout */}
-      <div className="mx-auto w-full px-4 py-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left: Loans list + New Loan */}
-        <div className="lg:col-span-1 space-y-6">
-          {/* Loans list */}
-          <div className="rounded-2xl bg-white shadow-sm border">
-            <div className="px-4 py-3 border-b flex items-center justify-between">
-              <div className="font-semibold">Loans</div>
-              <div className="flex items-center gap-2">
-                <div className="text-xs text-gray-500">{filteredLoans.length} shown</div>
-                <button onClick={toggleNewLoan} className="rounded-full bg-violet-600 text-white text-xs px-3 py-2 shadow hover:bg-violet-700">New Loan</button>
-              </div>
-            </div>
-            <ul className="divide-y">
-              {filteredLoans.map((l) => (
-                <li key={l.id} onClick={() => setSelectedId(l.id)} className={`relative px-4 py-3 cursor-pointer hover:bg-violet-50 ${selectedId === l.id ? 'bg-violet-50' : ''}`}>
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-medium">{l.BorrowerName}</div>
-                    <div className="flex items-center gap-2">
-                      <div className="text-xs text-gray-500">{l.LoanID}</div>
-                      <div className="relative">
-                        <button
-                          style={{
-                            width: '32px',
-                            height: '32px',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            border: '1px solid #d1d5db',
-                            borderRadius: '9999px',
-                            background: '#ffffff',
-                            color: '#111827',
-                            cursor: 'pointer',
-                            padding: 0,
-                          }}
-                          className="loan-actions-button"
-                          onClick={(e) => { e.stopPropagation(); setLoanMenuId(loanMenuId === l.id ? null : l.id); }}
-                          aria-label="Loan actions"
-                          title="Loan actions"
-                        >
-                          <span
-                            aria-hidden="true"
-                            style={{ fontSize: '18px', lineHeight: 1, display: 'block' }}
-                          >
-                            ?
-                          </span>
-                        </button>
-                        {loanMenuId === l.id && (
-                          <div className="absolute right-0 mt-1 w-32 rounded-xl border bg-white shadow-lg z-10" onClick={(e)=>e.stopPropagation()}>
-                            <button className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50" onClick={() => duplicateLoan(l)}>Duplicate</button>
-                            <button className="w-full text-left px-3 py-2 text-sm text-red-600 hover:bg-red-50" onClick={() => deleteLoan(l)}>Delete</button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="text-sm text-gray-600">{money(l.OriginalPrincipal)} @ {(l.APR * 100).toFixed(2)}%</div>
-                  <div className="text-xs text-gray-500">Next due: {fmt(l.NextPaymentDate)}</div>
-                </li>
-              ))}
-            </ul>
-          </div>
+      <div className="loan-manager-content" inert={archive.archiving}>
+        <div className="loan-manager-tabs">
+          {Object.entries({ details: 'Loan Details', calc: 'Calculator', reports: 'Reports' }).map(([key, label]) => (
+            <button type="button" key={key} className={`soft-button${mode === key ? ' active' : ''}`}
+              aria-pressed={mode === key} onClick={() => setMode(key)}>{label}</button>
+          ))}
+          <button type="button" onClick={toggleNewLoan} className="primary-button" disabled={!canEdit || editMode || editId !== null}>New Loan</button>
         </div>
-
-        {/* Right: Details or Calculator */}
-        <div className="lg:col-span-2 space-y-6">
-          {/* Header with view switch */}
-          <div className="flex items-center gap-2">
-            <button onClick={() => setMode('details')} className={`rounded-full px-4 py-2 text-sm border ${mode==='details' ? 'bg-violet-600 text-white' : 'bg-white'}`}>Loan Details</button>
-            <button onClick={() => setMode('calc')} className={`rounded-full px-4 py-2 text-sm border ${mode==='calc' ? 'bg-violet-600 text-white' : 'bg-white'}`}>Calculator</button>
-            <button onClick={() => setMode('reports')} className={`rounded-full px-4 py-2 text-sm border ${mode==='reports' ? 'bg-violet-600 text-white' : 'bg-white'}`}>Reports</button>
-          </div>
 
           {!selected ? (
             <div className="rounded-2xl bg-white shadow-sm border p-6 text-sm text-gray-600">
-              <div className="font-semibold text-gray-800">No loans yet</div>
-              <div className="mt-1">Create your first loan to view details, payments, and reports.</div>
-              <button onClick={toggleNewLoan} className="mt-4 rounded-xl bg-violet-600 text-white px-4 py-2 text-sm shadow hover:bg-violet-700">New Loan</button>
+              <div className="font-semibold">No active loans</div>
+              <div className="mt-1">Create a loan or restore one from Deleted loans.</div>
             </div>
           ) : mode === 'details' ? (
             <>
               {/* Summary card */}
               <div className="rounded-2xl bg-white shadow-sm border">
-                <div className="px-4 py-3 border-b flex items-center justify-between">
-                  <div className="font-semibold flex items-center gap-2">
-                    <span>Loan Details</span>
-                    <button onClick={() => setPaymentModalOpen(true)} className="rounded-full bg-violet-600 text-white px-3 py-1 text-xs shadow hover:bg-violet-700">Record Payment</button>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <div className="text-sm text-gray-600">{(selected.PaymentFrequency || 'Monthly')} Payment (est.): <span className="font-semibold">{money(scheduledCurrent)}</span></div>
-                    {editMode ? (
-                      <div className="flex items-center gap-2">
-                        <button onClick={saveEdit} className="text-xs rounded-md bg-violet-600 text-white px-3 py-1">Save</button>
-                        <button onClick={cancelEdit} className="text-xs rounded-md border px-3 py-1">Cancel</button>
-                      </div>
-                    ) : (
-                      <button onClick={startEdit} className="text-xs rounded-md border px-3 py-1">Edit Details</button>
-                    )}
-                  </div>
+                <div className="loan-details-head">
+                  <h3>Loan Details</h3>
+                  <button type="button" onClick={() => setPaymentModalOpen(true)} className="primary-button" disabled={!canEdit}>Record Payment</button>
+                  <span>{selected.PaymentFrequency || 'Monthly'} Payment (est.) <strong>{money(scheduledCurrent)}</strong></span>
+                  {editMode ? <>
+                    <button type="button" onClick={saveEdit} className="primary-button">Save</button>
+                    <button type="button" onClick={cancelEdit} className="soft-button">Cancel</button>
+                  </> : <button type="button" onClick={startEdit} className="soft-button" disabled={!canEdit}>Edit Details</button>}
+                  <LoanActions disabled={!canEdit || editMode || editId !== null} onDuplicate={() => duplicateLoan(selected)} onDelete={() => archive.change('delete', selected)} />
                 </div>
 
                 {/* Details grid (editable when editMode) */}
@@ -2236,7 +2132,7 @@ export default function LoanManagerMock() {
                       <button
                         type="button"
                         onClick={() => setStatementDetailsOpen((open) => !open)}
-                        className="w-full flex items-center justify-between text-left"
+                        aria-expanded={statementDetailsOpen} className="loan-statement-toggle"
                       >
                         <span className="text-xs uppercase tracking-wide text-gray-500">Statement Details</span>
                         <span className="text-xs text-gray-400">{statementDetailsOpen ? 'Hide' : 'Show'}</span>
@@ -2278,7 +2174,7 @@ export default function LoanManagerMock() {
                   <div className="text-xs text-gray-500">{loanPaymentsDesc.length} records</div>
                 </div>
                 <div className="overflow-auto">
-                  <table className="min-w-full text-sm">
+                  <table className="min-w-full text-sm loan-payments">
                     <thead className="bg-gray-50 text-gray-600">
                       <tr>
                         <Th>Date</Th>
@@ -2294,24 +2190,24 @@ export default function LoanManagerMock() {
                     <tbody className="divide-y">
                       {loanPaymentsAsc.map((p) => (
                         <tr key={p.id} className="hover:bg-gray-50">
-                          <Td>
+                          <Td data-label="Date">
                             {editId === p.id ? (
                               <input type="date" name={`editPaymentDate-${p.id}`} aria-label="Edit payment date" value={eDate} onChange={(e)=>setEDate(e.target.value)} className="rounded-md border px-2 py-1" />
                             ) : (
                               fmt(p.PaymentDate)
                             )}
                           </Td>
-                          <Td>
+                          <Td data-label="Amount">
                             {editId === p.id ? (
                               <input type="number" name={`editPaymentAmount-${p.id}`} aria-label="Edit payment amount" min="0" step="0.01" value={eAmt} onChange={(e)=>setEAmt(e.target.value)} className="rounded-md border px-2 py-1 w-28" />
                             ) : (
                               money(p.Amount)
                             )}
                           </Td>
-                          <Td>{p.PrincipalPortion == null ? '—' : money(p.PrincipalPortion)}</Td>
-                          <Td>{p.InterestPortion == null ? '—' : money(p.InterestPortion)}</Td>
-                          <Td>{money(p.EscrowPortion)}</Td>
-                          <Td>
+                          <Td data-label="Principal">{p.PrincipalPortion == null ? '—' : money(p.PrincipalPortion)}</Td>
+                          <Td data-label="Interest">{p.InterestPortion == null ? '—' : money(p.InterestPortion)}</Td>
+                          <Td data-label="Escrow">{money(p.EscrowPortion)}</Td>
+                          <Td data-label="Method">
                             {editId === p.id ? (
                               <select name={`editPaymentMethod-${p.id}`} aria-label="Edit payment method" value={eMethod} onChange={(e)=>setEMethod(e.target.value)} className="rounded-md border px-2 py-1">
                                 {['ACH','Cash','Check','Card','Other'].map(m => <option key={m} value={m}>{m}</option>)}
@@ -2320,24 +2216,24 @@ export default function LoanManagerMock() {
                               p.Method
                             )}
                           </Td>
-                          <Td>
+                          <Td data-label="Reference">
                             {editId === p.id ? (
                               <input name={`editPaymentReference-${p.id}`} aria-label="Edit payment reference" value={eRef} onChange={(e)=>setERef(e.target.value)} className="rounded-md border px-2 py-1" />
                             ) : (
                               p.Reference || ''
                             )}
                           </Td>
-                          <Td>
+                          <Td data-label="Actions">
                             <div className="flex gap-2 justify-end">
                               {editId === p.id ? (
                                 <>
-                                  <button onClick={()=>saveEditPayment(p)} className="px-2 py-1 rounded-md bg-violet-600 text-white text-xs">Save</button>
-                                  <button onClick={cancelEditPayment} className="px-2 py-1 rounded-md border text-xs">Cancel</button>
+                                  <button onClick={()=>saveEditPayment(p)} className="primary-button">Save</button>
+                                  <button onClick={cancelEditPayment} className="soft-button">Cancel</button>
                                 </>
                               ) : (
                                 <>
-                                  <button onClick={()=>startEditPayment(p)} className="px-2 py-1 rounded-md border text-xs">Edit</button>
-                                  <button onClick={()=>deletePayment(p)} className="px-2 py-1 rounded-md border text-xs text-red-600">Delete</button>
+                                  <button onClick={()=>startEditPayment(p)} className="soft-button">Edit</button>
+                                  <button onClick={()=>deletePayment(p)} className="soft-button danger-button">Delete</button>
                                 </>
                               )}
                             </div>
@@ -2410,7 +2306,7 @@ export default function LoanManagerMock() {
                             {draws.filter(d=>d.LoanRef===selected.id).sort((a,b)=>parseISO(a.DrawDate)-parseISO(b.DrawDate)).map(d => (
                               <li key={d.id} className="py-2 flex items-center justify-between">
                                 <div>{fmt(d.DrawDate)} — {money(d.Amount)}</div>
-                                <button onClick={()=>deleteDraw(d.id)} className="text-xs rounded-md border px-3 py-1">Remove</button>
+                                <button onClick={()=>deleteDraw(d.id)} className="soft-button danger-button">Remove</button>
                               </li>
                             ))}
                           </ul>
@@ -2527,7 +2423,7 @@ export default function LoanManagerMock() {
                   <div className="flex items-center justify-between py-2">
                   <div className="font-medium">Amortization (by year)</div>
                   </div>
-                  <div className="border rounded-xl divide-y">
+                  <div className="loan-amortization border rounded-xl divide-y">
                     {amortYearGroups.map((year) => {
                       const open = openYears.has(year.year);
                       return (
@@ -2719,7 +2615,8 @@ export default function LoanManagerMock() {
               </LoanReportsDashboard>
             </>
           )}
-        </div>
+        <DeletedLoans items={archive.deletedLoans} disabled={!canEdit || editMode || editId !== null}
+          onRestore={(loan, token) => archive.change('restore', loan, token)} />
       </div>
     </div>
   );

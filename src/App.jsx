@@ -1,4 +1,7 @@
-import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useEffect, useId, useMemo, useRef, useState } from 'react';
+import UseAnimations from 'react-useanimations';
+import settings from 'react-useanimations/lib/settings';
+import useSectionNavigation from './components/useSectionNavigation';
 import {
   CartesianGrid,
   Line,
@@ -86,6 +89,7 @@ function WorkspaceIcon({ name }) {
 function WorkspaceHeader({ user, households, household, theme, onThemeChange, onSwitch, onSettings, onLogout }) {
   const profile = useRef(null);
   const profileButton = useRef(null);
+  const menuId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -118,10 +122,10 @@ function WorkspaceHeader({ user, households, household, theme, onThemeChange, on
           </select>
         )}
         <div className="workspace-profile" ref={profile}>
-          <button type="button" className="workspace-profile-toggle" ref={profileButton} aria-label="Profile menu" aria-expanded={menuOpen} aria-controls="workspace-profile-menu" onClick={() => setMenuOpen((open) => !open)}>
+          <button type="button" className="workspace-profile-toggle" ref={profileButton} aria-label="Profile menu" aria-expanded={menuOpen} aria-controls={menuId} onClick={() => setMenuOpen((open) => !open)}>
             <WorkspaceIcon name="user" /><span>{user.username}</span>
           </button>
-          <div id="workspace-profile-menu" className="workspace-profile-menu" hidden={!menuOpen}>
+          <div id={menuId} className="workspace-profile-menu" hidden={!menuOpen}>
             <div><strong>{user.username}</strong><small>{[user.role, household?.role].filter(Boolean).join(' · ')}</small></div>
             <label className="quick-appearance">Appearance
               <select value={theme} onChange={(event) => onThemeChange(event.target.value)}>
@@ -611,6 +615,24 @@ function readThemePreference() {
   } catch {
     return 'system';
   }
+}
+
+// Keep a single copy of each tab when it moves from preview to active.
+function SectionPane({ active, preview, header, title, navigation, children }) {
+  const [visited, setVisited] = useState(active);
+  if (active && !visited) setVisited(true);
+  if (!visited && !active && !preview) return null;
+  return (
+    <div className={preview ? 'swipe-preview app-shell' : 'section-pane'} hidden={!active && !preview} inert={preview}>
+      {preview && header}
+      <div className={preview ? 'workspace-main' : undefined} key="body">
+        {preview && <h1 className="workspace-title">{title}</h1>}
+        {preview && <SectionNavigation {...navigation} />}
+        {children}
+        {preview && <AppFooter />}
+      </div>
+    </div>
+  );
 }
 
 function SectionNavigation({ label, value, onChange, options, className = '' }) {
@@ -1245,6 +1267,13 @@ export default function App() {
   }, [activeHousehold?.id, activeHousehold?.canEdit]);
   const plaidReviewCount = (plaidState?.items || []).filter((item) => ['review', 'changed', 'removed-linked'].includes(item.workflow)).length;
   const simplefinReviewCount = (data.bankSyncItems || []).filter((item) => item.status === 'review').length;
+  const sections = {
+    transactions: { label: 'Transactions sections', className: 'transaction-navigation', value: transactionsSection, onChange: setTransactionsSection, options: [["ledger", "Ledger"], ["review", `Review (${plaidReviewCount + simplefinReviewCount})`], ["recurring", "Recurring"]] },
+    accounts: { label: 'Accounts sections', className: 'accounts-page-nav', value: accountsSection, onChange: setAccountsSection, options: [["accounts", "Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]] },
+    loans: { label: 'Loans sections', className: 'entry-mode-toggle loan-mode-toggle app-loan-toggle', value: loanTab, onChange: setLoanTab, options: [['manager', 'Loan Manager'], ['payoff', 'Payoff Calculator']] },
+  };
+  const { navigation, touchHandlers, preview } = useSectionNavigation(activeHousehold?.id,
+    hasActiveHousehold && !settingsOpen ? sections[activeView] : null);
   const canRefreshPlaid = activeHousehold?.canEdit && plaidState?.configured && plaidState.enabled
     && plaidState.connections.some((connection) => !connection.disconnected && Object.values(connection.mappings || {}).some(Boolean));
 
@@ -1368,7 +1397,7 @@ export default function App() {
     warningThreshold: lookups.cashWarningThreshold,
   });
   const currentAccountBalances = useMemo(() => {
-    if (activeView !== 'accounts' || accountsSection !== 'accounts') return {};
+    if (activeView !== 'accounts' || (accountsSection !== 'accounts' && preview !== 'accounts')) return {};
     const today = getTodayKey();
     return buildProjection({
       accounts: data.accounts,
@@ -1380,7 +1409,7 @@ export default function App() {
       todayKey: today,
       statusFilter: 'actual-cleared',
     }).rangeEndSnapshot.balances;
-  }, [activeView, accountsSection, data.accounts, data.transactions, data.recurringRules, data.recurringOverrides]);
+  }, [activeView, accountsSection, preview, data.accounts, data.transactions, data.recurringRules, data.recurringOverrides]);
   const sortedVisibleEntries = useMemo(() => {
     const terms = ledgerSearch.toLowerCase().trim().split(/\s+/).filter(Boolean);
     const formatters = { date: formatDateLabel, currency: formatCurrency };
@@ -3576,9 +3605,18 @@ export default function App() {
     </section>
   );
 
+  const header = <WorkspaceHeader user={session.user} households={data.households} household={activeHousehold} theme={theme} onThemeChange={setTheme} onSwitch={switchActiveHousehold} onSettings={() => openSettings('profile')} onLogout={handleLogout} />;
+  const pane = (key) => ({
+    active: navigation?.value === key,
+    preview: preview === key,
+    title: currentView?.label,
+    header,
+    navigation: { ...navigation, value: key },
+  });
+
   return (
-    <div className="app-shell">
-      <WorkspaceHeader user={session.user} households={data.households} household={activeHousehold} theme={theme} onThemeChange={setTheme} onSwitch={switchActiveHousehold} onSettings={() => openSettings('profile')} onLogout={handleLogout} />
+    <div className="app-shell" {...touchHandlers}>
+      {header}
       <nav className="workspace-nav" aria-label="Workspace navigation">
         {VIEW_OPTIONS.map((view) => (
           <button
@@ -3651,7 +3689,7 @@ export default function App() {
         </section>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'transactions' && <SectionNavigation label="Transactions sections" className="transaction-navigation" value={transactionsSection} onChange={setTransactionsSection} options={[["ledger", "Ledger"], ["review", `Review (${plaidReviewCount + simplefinReviewCount})`], ["recurring", "Recurring"]]} />}
+      {navigation && activeView === 'transactions' && <SectionNavigation {...navigation} />}
       {hasActiveHousehold && activeView === 'overview' && projectionControls}
 
       {hasActiveHousehold && activeView === 'overview' ? (
@@ -3765,11 +3803,13 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && <PlaidReview key={activeHousehold.id} householdId={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} recurringRules={data.recurringRules} recurringOverrides={data.recurringOverrides} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} canRefresh={canRefreshPlaid} onRefresh={refreshReviewTransactions} />}
-      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'review' && simplefinReviewCount > 0 && <section className="panel">{(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review' && (reviewAccountFilter === 'all' || Number(item.accountId) === Number(reviewAccountFilter))).map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}</section>}
-      {hasActiveHousehold && activeView === 'accounts' && <SectionNavigation label="Accounts sections" className="accounts-page-nav" value={accountsSection} onChange={setAccountsSection} options={[["accounts", "Details"], ["connections", "Bank connections"], ["reconcile", "Reconciliation"]]} />}
+      {hasActiveHousehold && activeView === 'transactions' && <SectionPane key={activeHousehold.id} {...pane('review')}>
+        <PlaidReview householdId={activeHousehold.id} items={plaidState?.items || []} accounts={ledgerAccounts} transactions={data.transactions} recurringRules={data.recurringRules} recurringOverrides={data.recurringOverrides} categories={categoryOptions} accountFilter={reviewAccountFilter} onAccountFilterChange={setReviewAccountFilter} onPlaidChange={setPlaidState} onLedgerChange={loadWorkspace} onEditAccount={editAccount} onEditTransaction={editTransaction} onAddCategory={addBudgetPlannerCategory} groups={budgetGroupOrder} canRefresh={canRefreshPlaid} onRefresh={refreshReviewTransactions} />
+        {simplefinReviewCount > 0 && <section className="panel">{(data.bankSyncItems || []).some((item) => item.status === 'review') ? <div className="bank-review-list"><h3>Transactions to review</h3>{data.bankSyncItems.filter((item) => item.status === 'review' && (reviewAccountFilter === 'all' || Number(item.accountId) === Number(reviewAccountFilter))).map((item) => <div className="bank-review-item" key={item.id}><div><strong>{item.title}</strong><span>{formatDateLabel(item.date)} · {formatCurrency(item.amount)} · {item.direction}</span></div><div className="bank-review-actions"><select aria-label={`Match ${item.title}`} defaultValue=""><option value="">Select ledger match</option>{data.transactions.filter((transaction) => transaction.accountId === item.accountId && transaction.direction === item.direction && transaction.status !== 'cleared').map((transaction) => <option key={transaction.id} value={transaction.id}>{formatDateLabel(transaction.date)} · {transaction.title} · {formatCurrency(transaction.amount)}</option>)}</select><button type="button" className="soft-button" onClick={(event) => { const selected = event.currentTarget.parentElement.querySelector('select').value; if (selected) resolveBankReviewItem(item, 'match', Number(selected)); }}>Match</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'create')}>Add transaction</button><button type="button" className="soft-button" onClick={() => resolveBankReviewItem(item, 'ignore')}>Ignore</button></div></div>)}</div> : null}</section>}
+      </SectionPane>}
+      {navigation && activeView === 'accounts' && <SectionNavigation {...navigation} />}
 
-      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'ledger' ? (
+      {hasActiveHousehold && activeView === 'transactions' && (navigation.value === 'ledger' || preview === 'ledger') && <SectionPane {...pane('ledger')}>
         <div className="content-grid transactions-page">
           {transactionDialogOpen && <TransactionDialog busy={busy} onClose={closeTransactionEditor}>
           <SectionCard
@@ -4115,9 +4155,9 @@ export default function App() {
             </div>
           </SectionCard>
         </div>
-      ) : null}
+      </SectionPane>}
 
-      {hasActiveHousehold && activeView === 'transactions' && transactionsSection === 'recurring' ? (
+      {hasActiveHousehold && activeView === 'transactions' && (navigation.value === 'recurring' || preview === 'recurring') && <SectionPane {...pane('recurring')}>
         <div className="content-grid">
           {ruleDialogOpen && <TransactionDialog busy={busy} onClose={closeRuleEditor} label="Recurring rule entry">
           <SectionCard
@@ -4510,7 +4550,7 @@ export default function App() {
           </SectionCard>
           ) : null}
         </div>
-      ) : null}
+      </SectionPane>}
 
       {hasActiveHousehold && activeView === 'accounts' && accountDialogOpen && <TransactionDialog busy={busy} onClose={resetAccountEditor} label="Account entry">
           <SectionCard
@@ -4637,7 +4677,7 @@ export default function App() {
           </SectionCard>
       </TransactionDialog>}
 
-      {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'accounts' ? (
+      {hasActiveHousehold && activeView === 'accounts' && (navigation.value === 'accounts' || preview === 'accounts') && <SectionPane {...pane('accounts')}>
         <div className="content-grid accounts-page">
           <SectionCard title="Account details" actions={<><button type="button" className="primary-button" onClick={() => { resetAccountEditor(); setAccountDialogOpen(true); }}>Add account</button><button type="button" className="soft-button" onClick={() => { setAccountsSection('connections'); setPlaidConnectRequest((value) => value + 1); }}>Add account from Plaid</button></>}>
 
@@ -4711,29 +4751,14 @@ export default function App() {
             )}
           </SectionCard>
         </div>
-      ) : null}
+      </SectionPane>}
 
-      {hasActiveHousehold && activeView === 'loans' ? (
-        <div className="content-grid">
-          <div className="entry-mode-toggle loan-mode-toggle app-loan-toggle">
-            <button
-              type="button"
-              className={`soft-button${loanTab === 'manager' ? ' active' : ''}`}
-              onClick={() => setLoanTab('manager')}
-            >
-              Loan Manager
-            </button>
-            <button
-              type="button"
-              className={`soft-button${loanTab === 'payoff' ? ' active' : ''}`}
-              onClick={() => setLoanTab('payoff')}
-            >
-              Payoff Calculator
-            </button>
-          </div>
-          {loanTab === 'manager' ? (
-            <LegacyLoanManager />
-          ) : (
+      {hasActiveHousehold && activeView === 'loans' ? (<>
+          <SectionNavigation {...navigation} />
+          <SectionPane key={activeHousehold.id} {...pane('manager')}>
+            <LegacyLoanManager householdId={activeHousehold.id} canEdit={activeHousehold.canEdit} preview={preview === 'manager'} />
+          </SectionPane>
+          {(loanTab === 'payoff' || preview === 'payoff') && <SectionPane {...pane('payoff')}>
             <DebtPayoffCalculator
               rows={debtPayoffRows}
               setRows={setDebtPayoffRows}
@@ -4745,10 +4770,10 @@ export default function App() {
               setFixedTotalPayment={setDebtPayoffFixedTotal}
               method={debtPayoffMethod}
               setMethod={setDebtPayoffMethod}
+              preview={preview === 'payoff'}
             />
-          )}
-        </div>
-      ) : null}
+          </SectionPane>}
+      </>) : null}
 
       {hasActiveHousehold && activeView === 'budgets' ? (
         <div className="content-grid budget-page">
@@ -4762,7 +4787,9 @@ export default function App() {
                 </div>
                 <span className="budget-mode-chip">{data.budgetPreferences?.mode === 'envelope' ? 'Envelope' : 'Tracking'} method</span>
                 <label className="budget-month-count">Months <select aria-label="Number of months displayed" value={budgetVisibleMonths} onChange={(event) => setBudgetVisibleMonths(Number(event.target.value))}>{BUDGET_MONTH_COUNTS.map((count) => <option key={count} value={count}>{count} {count === 1 ? 'month' : 'months'}</option>)}</select></label>
-                <button type="button" className="soft-button budget-settings-button" aria-label="Budget settings" title="Budget settings" onClick={() => openSettings('budget')}>⚙</button>
+                <button type="button" className="soft-button budget-settings-button" aria-label="Budget settings" title="Budget settings" onClick={() => openSettings('budget')}>
+                  <UseAnimations animation={settings} size={32} aria-hidden="true" />
+                </button>
               </div>
             )}
           >
@@ -4792,8 +4819,9 @@ export default function App() {
         </div>
       ) : null}
 
-      {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'connections' && <div className="content-grid accounts-connection-grid">
-          <PlaidBankPanel householdId={activeHousehold?.id} accounts={ledgerAccounts} selectedAccount={selectedAccount} plaidState={plaidState} connectRequest={plaidConnectRequest} onConnectHandled={() => setPlaidConnectRequest(0)} onCreateAccount={createAccountFromPlaid} onLedgerChange={loadWorkspace} onPlaidChange={setPlaidState} />
+      {hasActiveHousehold && activeView === 'accounts' && (accountsSection === 'connections' || preview === 'connections') && <SectionPane {...pane('connections')}>
+        <div className="content-grid accounts-connection-grid">
+          <PlaidBankPanel preview={preview === 'connections'} householdId={activeHousehold?.id} accounts={ledgerAccounts} selectedAccount={selectedAccount} plaidState={plaidState} connectRequest={plaidConnectRequest} onConnectHandled={() => setPlaidConnectRequest(0)} onCreateAccount={createAccountFromPlaid} onLedgerChange={loadWorkspace} onPlaidChange={setPlaidState} />
           <SectionCard title="Bank connections" kicker="SimpleFIN · powered by the Actual Budget integration model">
             <p className="budget-help">Use <a href="https://bridge.simplefin.org/simplefin/create" target="_blank" rel="noreferrer">SimpleFIN Bridge</a> to create a setup token, then paste it below. Bank credentials stay encrypted on the CashMap server. Linked accounts import into your existing ledger.</p>
             <form className="bank-connect-form" onSubmit={connectSimplefin}>
@@ -4807,9 +4835,10 @@ export default function App() {
               <div className="form-actions"><button type="button" className="soft-button" disabled={budgetBankBusy} onClick={() => syncSimplefin(connection.id)}>Sync now</button><button type="button" className="soft-button danger-button" disabled={budgetBankBusy} onClick={() => disconnectSimplefin(connection.id)}>Disconnect</button>{connection.lastSyncError ? <span className="budget-negative">{connection.lastSyncError}</span> : null}</div>
             </div>)}
           </SectionCard>
-      </div>}
+        </div>
+      </SectionPane>}
 
-      {hasActiveHousehold && activeView === 'accounts' && accountsSection === 'reconcile' ? (
+      {hasActiveHousehold && activeView === 'accounts' && (navigation.value === 'reconcile' || preview === 'reconcile') && <SectionPane {...pane('reconcile')}>
         <div className="content-grid">
           {reconciliationDialogOpen && <TransactionDialog busy={busy} onClose={closeReconciliationEditor} label="Reconciliation entry">
           <SectionCard title="Reconcile Account" kicker="Tie your ledger to a statement balance" actions={<button type="button" className="soft-button" disabled={busy} onClick={closeReconciliationEditor}>Close</button>}>
@@ -4971,7 +5000,7 @@ export default function App() {
             </div>
           </SectionCard>
         </div>
-      ) : null}
+      </SectionPane>}
 
       </>}
 

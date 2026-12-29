@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.12.3
+
+- Swipe between subtabs in Transactions, Accounts, and Loans on mobile. The next tab follows your finger, and returning to a tab restores its scroll position on mobile and desktop.
+- Add a translucent floating navigation bar on phones, keep desktop subtabs visible while scrolling, and update the Budget settings icon.
+- Give Loan Details, Calculator, and Reports the full workspace width. Search by borrower or loan ID in the header, and use the Loan Details menu to duplicate or delete a loan.
+- Require confirmation before deleting a loan. Undo the deletion from the banner or restore the loan later from Deleted loans, including its payments and draws.
+- Use US Letter for loan report previews and PDF downloads. Fit the whole page by default and add zoom controls, pinch-to-zoom, and page navigation.
+
 ## 1.12.2
 
 - Add a Savings & Investments budget section between Income and Expenses. Savings categories and categorized transfers count toward savings goals, while credit-card transfers stay excluded. Budget surplus reserves the savings goal, projected savings excludes contributions, and completed months show actual savings.

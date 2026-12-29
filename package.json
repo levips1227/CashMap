@@ -1,7 +1,7 @@
 {
   "name": "budget-projection-app",
   "private": true,
-  "version": "1.12.2",
+  "version": "1.12.3",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -28,8 +28,10 @@
     "jsonwebtoken": "^9.0.3",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
+    "pdfjs-dist": "^5.4.624",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
+    "react-useanimations": "^3.1.1",
     "recharts": "^3.2.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
