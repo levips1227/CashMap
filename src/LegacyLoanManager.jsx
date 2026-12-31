@@ -2450,7 +2450,7 @@ export default function LoanManagerMock({ preview = false, householdId, canEdit 
                             <div className="divide-y">
                               {year.months.map((m) => (
                                 <div key={m.date} className="flex items-center justify-between px-6 py-2 text-sm hover:bg-gray-50">
-                                  <div className="w-32">{new Date(m.date).toLocaleString(undefined, { month: 'short', year: 'numeric' })}</div>
+                                  <div className="w-32">{parseISO(m.date).toLocaleString(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' })}</div>
                                   <div className="flex gap-6">
                                     <span>Principal: {money(m.principal)}</span>
                                     <span>Interest: {money(m.interest)}</span>
